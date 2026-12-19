@@ -5,7 +5,9 @@ import { evaluateAssertions, formatAssertionsText, shrinkCassette } from "./asse
 import { formatBenchMarkdown, formatBenchText, runBench } from "./bench.js";
 import { packCassette, unpackCassette } from "./bundle.js";
 import { CassetteReader, listCassettes } from "./cassette.js";
+import { generateCompletions } from "./completions.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
+import { formatDoctorText, runDoctor } from "./doctor.js";
 import { buildBranchTree, forkReplaySession, formatBranchTreeText } from "./fork-engine.js";
 import { importToolwallLog, recordHookEvent } from "./hook-recorder.js";
 import { exportTooldriftSnapshot, exportToolwallLog } from "./interop.js";
@@ -64,6 +66,8 @@ Usage:
   blackbox bench <run1> [run2...] [--spec <assertions.json>] [--format text|markdown|json]
   blackbox mcp [--root <runs-dir>]
   blackbox scorecard [--format text|markdown|json]
+  blackbox doctor [--root <dir>] [--format text|json]
+  blackbox completions <bash|zsh|fish>
   blackbox list [--root <dir>]
 `;
 
@@ -166,6 +170,10 @@ export async function main(argv) {
         return await cmdMcp(parsed);
       case "scorecard":
         return cmdScorecard(parsed);
+      case "doctor":
+        return cmdDoctor(parsed);
+      case "completions":
+        return cmdCompletions(parsed);
       case "list":
         return cmdList(parsed);
       default:
@@ -663,6 +671,23 @@ function cmdScorecard({ flags }) {
   else if (format === "markdown") process.stdout.write(`${formatScorecardMarkdown(res)}\n`);
   else process.stdout.write(`${formatScorecardText(res)}\n`);
   return res.ok ? 0 : 1;
+}
+
+function cmdDoctor({ flags }) {
+  const res = runDoctor({ rootDir: strFlag(flags.root) });
+  if ((strFlag(flags.format) ?? "text") === "json") {
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else {
+    process.stdout.write(`${formatDoctorText(res)}\n`);
+  }
+  return res.ok ? 0 : 1;
+}
+
+function cmdCompletions({ args }) {
+  const shell = args[0];
+  if (!shell) throw new Error("completions requires <bash|zsh|fish>.");
+  process.stdout.write(generateCompletions(shell));
+  return 0;
 }
 
 function cmdList({ flags }) {

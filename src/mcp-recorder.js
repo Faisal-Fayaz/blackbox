@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-import { CassetteWriter, generateRunId } from "./cassette.js";
+import { CassetteWriter, externalizeMediaBlocks, generateRunId } from "./cassette.js";
 import { captureWorkspaceSnapshot, diffWorkspaceSnapshots } from "./workspace.js";
 import { join } from "node:path";
 
@@ -250,7 +250,7 @@ export async function recordMcpStdio(options) {
             parentSeq: pending.callEventSeq ?? undefined,
             payload: {
               arguments: pending.params?.arguments ?? {},
-              ...(msg.error ? { error: msg.error } : { result: msg.result ?? {} }),
+              ...(msg.error ? { error: msg.error } : { result: externalizeMediaBlocks(msg.result ?? {}, writer) }),
             },
           },
         );

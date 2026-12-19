@@ -2,6 +2,14 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.3.1 — 2026-12-19
+
+- Honored explicit `annotations.openWorldHint: false` in `src/taint.js` (surfaced while dogfooding `cartograph`).
+- Added OpenAI Responses API (`/v1/responses`) tool-call & SSE delta reassembly in `src/llm-recorder.js`.
+- Externalized large base64 MCP `image`/`audio` content blocks into deduplicated binary cassette blobs (`externalizeMediaBlocks`) with transparent rehydration during `replay-mcp`.
+- Added `blackbox doctor` and `blackbox completions <bash|zsh|fish>`.
+- Added `docs/demo.gif`, `docs/report.png`, `docs/launch.md`, thin dark scrollbars in `report.html`, and the `cartograph` dogfood section in `README.md`.
+
 ## 0.3.0 — 2026-12-19
 
 - Added side-by-side branch comparison panel (`blackbox report --branch <cassetteB>`) and clickable taint lineage banner/inspector section inside `report.html`.

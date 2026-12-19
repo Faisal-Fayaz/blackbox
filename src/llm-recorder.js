@@ -215,6 +215,22 @@ function extractToolCalls(parsed, provider) {
       .filter((b) => b && b.type === "tool_use")
       .map((b) => ({ id: b.id, name: b.name, arguments: b.input ?? {} }));
   }
+  // OpenAI Responses API (/v1/responses)
+  if (Array.isArray(parsed.output)) {
+    return parsed.output
+      .filter((item) => item && item.type === "function_call")
+      .map((item) => {
+        let args = item.arguments ?? {};
+        if (typeof args === "string") {
+          try {
+            args = JSON.parse(args);
+          } catch {
+            // keep raw string
+          }
+        }
+        return { id: item.call_id ?? item.id ?? null, name: item.name ?? null, arguments: args };
+      });
+  }
   const msg = parsed.choices?.[0]?.message;
   if (Array.isArray(msg?.tool_calls)) {
     return msg.tool_calls.map((tc) => {
@@ -233,8 +249,9 @@ function extractToolCalls(parsed, provider) {
 }
 
 /**
- * Reassemble OpenAI or Anthropic SSE chunks into a structured summary while
- * preserving the exact raw SSE text for byte-faithful offline replay.
+ * Reassemble OpenAI (Chat Completions + Responses API) or Anthropic SSE chunks
+ * into a structured summary while preserving the exact raw SSE text for
+ * byte-faithful offline replay.
  */
 export function assembleSse(rawSse, provider) {
   const lines = rawSse.split(/\r?\n/);
@@ -243,6 +260,7 @@ export function assembleSse(rawSse, provider) {
   let usage = null;
   let finishReason = null;
   const openaiTools = new Map();
+  const responsesTools = new Map();
   const anthropicBlocks = new Map();
 
   for (const line of lines) {
@@ -276,33 +294,69 @@ export function assembleSse(rawSse, provider) {
         finishReason = ev.delta?.stop_reason ?? finishReason;
         if (ev.usage) usage = { ...(usage ?? {}), ...ev.usage };
       }
-    } else {
-      if (ev.model) model = ev.model;
-      if (ev.usage) usage = ev.usage;
-      const choice = ev.choices?.[0];
-      if (!choice) continue;
-      if (choice.finish_reason) finishReason = choice.finish_reason;
-      const delta = choice.delta;
-      if (typeof delta?.content === "string") text += delta.content;
-      if (Array.isArray(delta?.tool_calls)) {
-        for (const tc of delta.tool_calls) {
-          const idx = tc.index ?? 0;
-          if (!openaiTools.has(idx)) {
-            openaiTools.set(idx, { id: tc.id ?? null, name: tc.function?.name ?? null, rawArgs: "" });
-          }
-          const entry = openaiTools.get(idx);
-          if (tc.id) entry.id = tc.id;
-          if (tc.function?.name) entry.name = tc.function.name;
-          if (typeof tc.function?.arguments === "string") {
-            entry.rawArgs += tc.function.arguments;
-          }
+      continue;
+    }
+
+    // OpenAI Responses API SSE events
+    if (typeof ev.type === "string" && ev.type.startsWith("response.")) {
+      if (ev.type === "response.output_text.delta" && typeof ev.delta === "string") {
+        text += ev.delta;
+      } else if (ev.type === "response.output_item.added" && ev.item?.type === "function_call") {
+        const key = ev.item.id ?? ev.output_index ?? 0;
+        responsesTools.set(key, {
+          id: ev.item.call_id ?? ev.item.id ?? null,
+          name: ev.item.name ?? null,
+          rawArgs: typeof ev.item.arguments === "string" ? ev.item.arguments : "",
+        });
+      } else if (ev.type === "response.function_call_arguments.delta") {
+        const key = ev.item_id ?? ev.output_index ?? 0;
+        if (!responsesTools.has(key)) {
+          responsesTools.set(key, { id: ev.item_id ?? null, name: null, rawArgs: "" });
+        }
+        if (typeof ev.delta === "string") {
+          responsesTools.get(key).rawArgs += ev.delta;
+        }
+      } else if (ev.type === "response.output_item.done" && ev.item?.type === "function_call") {
+        const key = ev.item.id ?? ev.output_index ?? 0;
+        responsesTools.set(key, {
+          id: ev.item.call_id ?? ev.item.id ?? null,
+          name: ev.item.name ?? null,
+          rawArgs: typeof ev.item.arguments === "string" ? ev.item.arguments : JSON.stringify(ev.item.arguments ?? {}),
+        });
+      } else if (ev.type === "response.completed") {
+        model = ev.response?.model ?? model;
+        usage = ev.response?.usage ?? usage;
+        finishReason = ev.response?.status ?? finishReason;
+      }
+      continue;
+    }
+
+    // OpenAI Chat Completions SSE events
+    if (ev.model) model = ev.model;
+    if (ev.usage) usage = ev.usage;
+    const choice = ev.choices?.[0];
+    if (!choice) continue;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice.delta;
+    if (typeof delta?.content === "string") text += delta.content;
+    if (Array.isArray(delta?.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = tc.index ?? 0;
+        if (!openaiTools.has(idx)) {
+          openaiTools.set(idx, { id: tc.id ?? null, name: tc.function?.name ?? null, rawArgs: "" });
+        }
+        const entry = openaiTools.get(idx);
+        if (tc.id) entry.id = tc.id;
+        if (tc.function?.name) entry.name = tc.function.name;
+        if (typeof tc.function?.arguments === "string") {
+          entry.rawArgs += tc.function.arguments;
         }
       }
     }
   }
 
   const toolCalls = [];
-  for (const raw of [...openaiTools.values(), ...anthropicBlocks.values()]) {
+  for (const raw of [...openaiTools.values(), ...responsesTools.values(), ...anthropicBlocks.values()]) {
     let args = {};
     if (raw.rawArgs) {
       try {

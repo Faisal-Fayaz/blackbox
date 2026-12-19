@@ -136,6 +136,7 @@ From that same cassette you can also:
 | | `blackbox bench <run1> [run2...] [--spec <assertions.json>] [--format text\|markdown\|json]` |
 | | `blackbox mcp [--root <runs-dir>]` *(read-only token-budgeted MCP server for cassettes)* |
 | | `blackbox scorecard [--format text\|markdown\|json]` |
+| | `blackbox doctor [--root <dir>]` · `blackbox completions <bash\|zsh\|fish>` |
 
 ### Exit codes
 

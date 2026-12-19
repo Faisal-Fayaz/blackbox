@@ -342,6 +342,35 @@ export function stripShaPrefix(refOrHash) {
   return String(refOrHash).startsWith("sha256:") ? String(refOrHash).slice(7) : String(refOrHash);
 }
 
+/**
+ * Deduplicate large base64 MCP `image` / `audio` content blocks into raw
+ * binary cassette blobs referenced via `dataRef: "sha256:..."` so screenshot-
+ * heavy sessions keep `tape.jsonl` compact and verifiable.
+ */
+export function externalizeMediaBlocks(result, writer, minBase64Chars = 1024) {
+  if (!result || typeof result !== "object" || !Array.isArray(result.content)) {
+    return result;
+  }
+  let changed = false;
+  const content = result.content.map((block) => {
+    if (
+      block &&
+      typeof block === "object" &&
+      (block.type === "image" || block.type === "audio") &&
+      typeof block.data === "string" &&
+      block.data.length >= minBase64Chars
+    ) {
+      changed = true;
+      const buf = Buffer.from(block.data, "base64");
+      const { hash, size } = writer.putBytes(buf);
+      const { data: _d, ...meta } = block;
+      return { ...meta, dataRef: `sha256:${hash}`, bytes: size, encoding: "base64-externalized" };
+    }
+    return block;
+  });
+  return changed ? { ...result, content } : result;
+}
+
 function collectBlobRefs(value, out = []) {
   if (typeof value === "string") {
     if (/^sha256:[0-9a-f]{64}$/.test(value)) out.push(value);

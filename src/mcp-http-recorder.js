@@ -2,7 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import { join } from "node:path";
 
-import { CassetteWriter, generateRunId } from "./cassette.js";
+import { CassetteWriter, externalizeMediaBlocks, generateRunId } from "./cassette.js";
 import { redactHeaders } from "./redact.js";
 import { captureWorkspaceSnapshot, diffWorkspaceSnapshots } from "./workspace.js";
 
@@ -357,7 +357,7 @@ function recordRpcOutcome(msg, pending, entry, ctx) {
         parentSeq: entry.callEventSeq,
         payload: {
           arguments: pending.params?.arguments ?? {},
-          ...(msg.error ? { error: msg.error } : { result: msg.result ?? {} }),
+          ...(msg.error ? { error: msg.error } : { result: externalizeMediaBlocks(msg.result ?? {}, writer) }),
         },
       },
     );

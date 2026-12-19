@@ -189,7 +189,7 @@ export async function runReplayMcpServer(reader, options = {}) {
         if (match.error) {
           writeMsg({ jsonrpc: "2.0", id: msg.id, error: match.error });
         } else {
-          writeMsg({ jsonrpc: "2.0", id: msg.id, result: match.result ?? { content: [] } });
+          writeMsg({ jsonrpc: "2.0", id: msg.id, result: hydrateMediaBlocks(match.result ?? { content: [] }, reader) });
         }
         return;
       }
@@ -203,6 +203,20 @@ export async function runReplayMcpServer(reader, options = {}) {
 
     rl.on("close", resolveDone);
   });
+}
+
+function hydrateMediaBlocks(result, reader) {
+  if (!result || typeof result !== "object" || !Array.isArray(result.content)) return result;
+  let changed = false;
+  const content = result.content.map((block) => {
+    if (block && block.encoding === "base64-externalized" && block.dataRef && reader.hasBlob(block.dataRef)) {
+      changed = true;
+      const { dataRef, bytes: _b, encoding: _e, ...meta } = block;
+      return { ...meta, data: reader.readBlobBytes(dataRef).toString("base64") };
+    }
+    return block;
+  });
+  return changed ? { ...result, content } : result;
 }
 
 function matchesCall(iv, call) {
