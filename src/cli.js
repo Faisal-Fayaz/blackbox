@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { CassetteReader, listCassettes } from "./cassette.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
+import { buildBranchTree, forkReplaySession, formatBranchTreeText } from "./fork-engine.js";
 import { importToolwallLog, recordHookEvent } from "./hook-recorder.js";
 import { exportTooldriftSnapshot, exportToolwallLog } from "./interop.js";
 import { runWithRecording } from "./launcher.js";
@@ -37,6 +38,8 @@ Usage:
   blackbox import --toolwall <log.jsonl> [--out <dir>] [--label <text>] [--no-redact]
 
   blackbox replay --cassette <dir> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--format text|markdown|json] [--fail-on-divergence]
+  blackbox fork --cassette <dir> --at <seq> [--intervene <recipe.json>] [--out <dir>] [--sandbox <dir>] [--llm-target <url>] [--label <text>] [-- <live-mcp-cmd> [args...]]
+  blackbox branches [--root <dir>] [--format text|json]
   blackbox replay-mcp --cassette <dir> [--mode strict|fuzzy] [--intervene <recipe.json>]
   blackbox replay-llm --cassette <dir> [--port <n>] [--host <addr>] [--mode fifo|strict]
 
@@ -117,6 +120,10 @@ export async function main(argv) {
         return cmdRestore(parsed);
       case "replay":
         return cmdReplay(parsed);
+      case "fork":
+        return await cmdFork(parsed);
+      case "branches":
+        return cmdBranches(parsed);
       case "replay-mcp":
         return await cmdReplayMcp(parsed);
       case "replay-llm":
@@ -394,6 +401,42 @@ function cmdReplay({ args, flags }) {
 
   if (!report.ok) return 2;
   if (flags["fail-on-divergence"] && report.diverged) return 3;
+  return 0;
+}
+
+async function cmdFork({ args, flags, rest }) {
+  const parentDir = strFlag(flags.cassette) ?? args[0];
+  if (!parentDir) throw new Error("fork requires --cassette <dir>.");
+  if (flags.at === undefined) throw new Error("fork requires --at <seq>.");
+  const res = await forkReplaySession({
+    parentDir,
+    atSeq: Number(flags.at),
+    outDir: strFlag(flags.out),
+    sandboxDir: strFlag(flags.sandbox),
+    intervene: strFlag(flags.intervene),
+    llmTarget: strFlag(flags["llm-target"]),
+    label: strFlag(flags.label),
+    command: rest[0] ?? null,
+    args: rest.slice(1),
+    redact: !flags["no-redact"],
+  });
+  process.stderr.write(
+    `[blackbox] saved fork: ${res.dir} (replayed ${res.replayedEvents}, live ${res.liveEvents}${res.sandboxDir ? `, sandbox ${res.sandboxDir}` : ""})\n`,
+  );
+  return res.exitCode;
+}
+
+function cmdBranches({ flags }) {
+  const root = strFlag(flags.root) ?? join(process.cwd(), ".blackbox", "runs");
+  const runs = listCassettes(root);
+  const tree = buildBranchTree(runs);
+  if ((strFlag(flags.format) ?? "text") === "json") {
+    process.stdout.write(`${JSON.stringify(tree, null, 2)}\n`);
+  } else if (tree.length === 0) {
+    process.stdout.write(`No cassettes found in ${root}\n`);
+  } else {
+    process.stdout.write(`${formatBranchTreeText(tree)}\n`);
+  }
   return 0;
 }
 
