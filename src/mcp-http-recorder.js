@@ -3,6 +3,7 @@ import https from "node:https";
 import { join } from "node:path";
 
 import { CassetteWriter, externalizeMediaBlocks, generateRunId } from "./cassette.js";
+import { parseTraceparent } from "./otel.js";
 import { redactHeaders } from "./redact.js";
 import { captureWorkspaceSnapshot, diffWorkspaceSnapshots } from "./workspace.js";
 
@@ -25,6 +26,7 @@ export async function startMcpHttpRecorder(options) {
     workspace = null,
     snapshotMode = "auto",
     redact = true,
+    redactPii = false,
     writer: sharedWriter = null,
     manageLifecycle = sharedWriter === null,
     getCorrelation = null,
@@ -43,6 +45,7 @@ export async function startMcpHttpRecorder(options) {
       command: targetUrl.href,
       source: { transport: "streamable-http", target: targetUrl.href },
       redact,
+      redactPii,
     });
 
   const statCache = new Map();
@@ -95,15 +98,21 @@ export async function startMcpHttpRecorder(options) {
         rpcReq = null;
       }
 
+      const httpTp = parseTraceparent(req.headers.traceparent)
+        ? String(req.headers.traceparent).trim().toLowerCase()
+        : null;
       const rpcReqList = Array.isArray(rpcReq) ? rpcReq : rpcReq ? [rpcReq] : [];
       const reqById = new Map();
       for (const m of rpcReqList) {
         if (m && m.id !== undefined && typeof m.method === "string") {
+          const metaTp = parseTraceparent(m.params?._meta?.traceparent)
+            ? String(m.params._meta.traceparent).trim().toLowerCase()
+            : httpTp;
           const correlation =
             m.method === "tools/call" && typeof getCorrelation === "function"
               ? getCorrelation(m.params?.name ?? "unknown", m.params?.arguments ?? {})
               : null;
-          reqById.set(m.id, { msg: m, correlation });
+          reqById.set(m.id, { msg: m, correlation, traceparent: metaTp });
           if (m.method === "tools/call") {
             const name = m.params?.name ?? "unknown";
             const toolMeta = lastToolsByName.get(name);
@@ -114,6 +123,7 @@ export async function startMcpHttpRecorder(options) {
                 tool: name,
                 transport: "streamable-http",
                 ...(toolMeta?.annotations ? { annotations: toolMeta.annotations } : {}),
+                ...(metaTp ? { traceparent: metaTp } : {}),
                 ...(correlation ?? {}),
               },
               { payload: { arguments: m.params?.arguments ?? {} } },
@@ -174,6 +184,7 @@ export async function startMcpHttpRecorder(options) {
                   writer,
                   workspace,
                   snapshotMode,
+                  statCache,
                   getLatestSnapshot: () => latestSnapshot,
                   setLatestSnapshot: (s) => { latestSnapshot = s; },
                   getToolsByName: () => lastToolsByName,
@@ -269,7 +280,7 @@ function parseRpcResponses(rawRes, isSse) {
 }
 
 function recordRpcOutcome(msg, pending, entry, ctx) {
-  const { durationMs, sessionId, writer, workspace, snapshotMode } = ctx;
+  const { durationMs, sessionId, writer, workspace, snapshotMode, statCache } = ctx;
   const sessionMeta = sessionId ? { sessionId } : {};
 
   if (pending.method === "initialize") {
@@ -349,6 +360,7 @@ function recordRpcOutcome(msg, pending, entry, ctx) {
         transport: "streamable-http",
         ...sessionMeta,
         ...(toolMeta?.annotations ? { annotations: toolMeta.annotations } : {}),
+        ...(entry.traceparent ? { traceparent: entry.traceparent } : {}),
         ...(entry.correlation ?? {}),
         ...(workspaceDelta ? { workspaceDelta } : {}),
       },

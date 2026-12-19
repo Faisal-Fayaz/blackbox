@@ -29,6 +29,7 @@ export async function recordCombinedSession(options) {
     workspace = null,
     snapshotMode = "auto",
     redact = true,
+    redactPii = false,
     env = process.env,
     inputStream = process.stdin,
     outputStream = process.stdout,
@@ -51,6 +52,7 @@ export async function recordCombinedSession(options) {
       mcpArgs: args,
     },
     redact,
+    redactPii,
   });
 
   let startSnapshotRef = null;
@@ -75,6 +77,7 @@ export async function recordCombinedSession(options) {
     writer,
     manageLifecycle: false,
     redact,
+    redactPii,
     diag,
     onLlmCall(ev, toolCalls) {
       lastLlmTurn = {

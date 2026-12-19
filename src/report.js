@@ -1,4 +1,5 @@
 import { shortHash, truncatePreview } from "./canonical.js";
+import { estimateRunCost, formatUsd } from "./cost.js";
 import { analyzeTaint } from "./taint.js";
 import { diffWorkspaceSnapshots, formatUnifiedDiff } from "./workspace.js";
 
@@ -33,6 +34,10 @@ export function formatInspectText(reader) {
   ];
   if (m.command) lines.push(`  command:    ${m.command}`);
   if (m.label) lines.push(`  label:      ${m.label}`);
+  const cost = estimateRunCost(reader);
+  if (cost.estimatedCostUsd !== null) {
+    lines.push(`  est. cost:  ${formatUsd(cost.estimatedCostUsd)} (${cost.inputTokens} in / ${cost.outputTokens} out tok)`);
+  }
   lines.push("");
   lines.push("Timeline:");
   for (const ev of events) {
@@ -734,6 +739,77 @@ function formatDiffPair(d) {
   if (d.kind === "added") return `+ ${truncatePreview(d.after, 80)}`;
   if (d.kind === "removed") return `- ${truncatePreview(d.before, 80)}`;
   return `${truncatePreview(d.before, 50)} -> ${truncatePreview(d.after, 50)}`;
+}
+
+/**
+ * Generate a PR / GitHub Issue-ready Markdown incident summary containing
+ * chain integrity, estimated USD cost, OWASP-tagged taint & rug-pull findings,
+ * redacted timeline, and workspace diffs.
+ */
+export function formatIncidentMarkdown(reader, options = {}) {
+  const verify = reader.verify();
+  const m = reader.manifest;
+  const events = reader.readEvents();
+  const cost = estimateRunCost(reader, options.priceTable);
+  const taint = options.taintReport !== undefined ? options.taintReport : (verify.ok ? analyzeTaint(reader) : null);
+
+  const lines = [
+    `## blackbox incident summary: \`${m.runId}\``,
+    "",
+    `- **Integrity:** ${verify.ok ? "VERIFIED" : `**TAMPERED** (${verify.errors.join("; ")})`}`,
+    `- **Root hash:** \`${shortHash(verify.rootHash ?? m.rootHash, 16)}\``,
+    `- **Mode / events / blobs:** \`${m.mode}\` / ${m.eventCount} events / ${m.blobs} blobs / ${m.redactions} redaction(s)`,
+  ];
+  if (m.command) lines.push(`- **Command:** \`${m.command}\``);
+  if (cost.estimatedCostUsd !== null) {
+    lines.push(`- **Est. LLM cost:** ${formatUsd(cost.estimatedCostUsd)} (${cost.inputTokens} in / ${cost.outputTokens} out tokens)`);
+  }
+  if (taint && taint.ok) {
+    lines.push(
+      `- **Security audit:** ${taint.tainted ? `**${taint.findingCount} finding(s)** (critical ${taint.counts.critical}, high ${taint.counts.high}, medium ${taint.counts.medium})` : "CLEAN"}`,
+    );
+  }
+
+  if (taint && taint.ok && taint.findings.length > 0) {
+    lines.push("");
+    lines.push("### Findings");
+    lines.push("");
+    lines.push("| ID | Severity | OWASP | Summary |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const f of taint.findings) {
+      lines.push(`| \`${f.id}\` | \`${f.severity}\` | ${f.owasp?.join(", ") || "—"} | ${f.summary.replace(/\|/g, "\\|")} |`);
+    }
+  }
+
+  lines.push("");
+  lines.push("### Timeline");
+  lines.push("");
+  lines.push("| # | Kind | Target | Latency | Flags |");
+  lines.push("| ---: | --- | --- | ---: | --- |");
+  for (const ev of events) {
+    if (ev.kind === "mcp.tool_call.request" || ev.kind === "mcp.initialize.request") continue;
+    const dur = ev.durationMs !== undefined ? `${ev.durationMs.toFixed(1)} ms` : "—";
+    const flags = [];
+    if (ev.isError) flags.push("ERR");
+    if (ev.policyEffect) flags.push(ev.policyEffect);
+    if (ev.workspaceDelta?.changedCount) flags.push(`Δ ${ev.workspaceDelta.changedCount} file(s)`);
+    lines.push(`| ${ev.seq} | \`${ev.kind}\` | ${summarizeEvent(ev).replace(/\|/g, "\\|")} | ${dur} | ${flags.join(", ") || "—"} |`);
+  }
+
+  const changedFiles = [];
+  for (const ev of events) {
+    for (const c of ev.workspaceDelta?.changes ?? []) {
+      changedFiles.push(`- seq #${ev.seq} (\`${ev.tool ?? ev.kind}\`): \`${c.status}\` \`${c.path}\``);
+    }
+  }
+  if (changedFiles.length > 0) {
+    lines.push("");
+    lines.push("### Workspace changes");
+    lines.push("");
+    lines.push(...changedFiles);
+  }
+
+  return lines.join("\n");
 }
 
 function escapeHtml(s) {

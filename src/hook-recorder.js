@@ -15,6 +15,7 @@ export function importToolwallLog(options) {
     runId = generateRunId("toolwall"),
     label = null,
     redact = true,
+    redactPii = false,
   } = options;
 
   const resolvedLog = resolve(logPath);
@@ -28,6 +29,7 @@ export function importToolwallLog(options) {
     label: label ?? `Imported from ${resolvedLog}`,
     source: { format: "toolwall-decision-log", path: resolvedLog },
     redact,
+    redactPii,
   });
 
   writer.append("session.start", {
@@ -99,6 +101,7 @@ export function recordHookEvent(options) {
     append = false,
     runId = null,
     redact = true,
+    redactPii = false,
   } = options;
 
   const detectedSession =
@@ -123,12 +126,14 @@ export function recordHookEvent(options) {
         mode: "hook",
         source: { transport: "hook", agent, ...(detectedSession ? { sessionId: detectedSession } : {}) },
         redact,
+        redactPii,
       })
     : new CassetteWriter(targetDir, {
         runId: effectiveRunId,
         mode: "hook",
         source: { transport: "hook", agent, ...(detectedSession ? { sessionId: detectedSession } : {}) },
         redact,
+        redactPii,
       });
 
   if (writer.isNew) {

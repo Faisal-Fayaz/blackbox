@@ -10,6 +10,7 @@ import { generateCompletions } from "./completions.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
 import { formatDoctorText, runDoctor } from "./doctor.js";
 import { buildBranchTree, forkReplaySession, formatBranchTreeText } from "./fork-engine.js";
+import { exportAtif, exportEvalsJsonl, importSessionFile } from "./formats.js";
 import { importToolwallLog, recordHookEvent } from "./hook-recorder.js";
 import { exportTooldriftSnapshot, exportToolwallLog } from "./interop.js";
 import { runWithRecording } from "./launcher.js";
@@ -17,21 +18,25 @@ import { startLlmRecorder } from "./llm-recorder.js";
 import { startMcpHttpRecorder } from "./mcp-http-recorder.js";
 import { recordMcpStdio } from "./mcp-recorder.js";
 import { runBlackboxMcpServer } from "./mcp-server.js";
+import { exportOtelOtlp, pushOtelOtlp } from "./otel.js";
 import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
 import { runReplayMcpServer, startReplayLlmServer } from "./replay-servers.js";
 import { classifyJsonFile, defaultRunsRoot, resolveRunRef } from "./resolve-run.js";
 import { recordCombinedSession } from "./session-recorder.js";
+import { generateSigningKeypair, signCassette, verifyCassetteSignature } from "./signing.js";
 import {
   formatDiffMarkdown,
   formatDiffText,
+  formatIncidentMarkdown,
   formatInspectText,
   formatReplayMarkdown,
   formatReplayText,
   formatVerifyText,
   renderHtmlReport,
 } from "./report.js";
-import { analyzeTaint, formatTaintMarkdown, formatTaintText } from "./taint.js";
+import { analyzeTaint, formatSarif, formatTaintMarkdown, formatTaintText } from "./taint.js";
 import { formatScorecardMarkdown, formatScorecardText, runScorecard } from "./scorecard.js";
+import { watchCassette } from "./watch.js";
 import { restoreWorkspaceSnapshot } from "./workspace.js";
 
 const HELP = `blackbox — Record, inspect, check, and replay AI agent runs
@@ -52,32 +57,36 @@ Run \`blackbox help all\` for fork, diff, shrink, pack, bench, mcp, export, and 
 
 const HELP_ALL = `${HELP}
 Advanced commands:
-  blackbox run [--llm-target <url>] [--openai-target <url>] [--anthropic-target <url>] [--workspace <dir>] [--snapshot auto|none] [--out <dir>] [--label <text>] [--no-redact] -- <agent-cmd> [args...]
-  blackbox record --llm-target <url> [--llm-port <n>] [--llm-url-file <path>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact] -- <mcp-cmd> [args...]
-  blackbox record-mcp [--out <dir>] [--workspace <dir>] [--snapshot auto|always|none] [--label <text>] [--no-redact] -- <cmd> [args...]
-  blackbox record-mcp-http --target <url> [--port <n>] [--host <addr>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact]
-  blackbox record-llm --target <url> [--port <n>] [--host <addr>] [--out <dir>] [--label <text>] [--no-redact]
-  blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact]
+  blackbox run [--llm-target <url>] [--openai-target <url>] [--anthropic-target <url>] [--workspace <dir>] [--snapshot auto|none] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii] -- <agent-cmd> [args...]
+  blackbox record --llm-target <url> [--llm-port <n>] [--llm-url-file <path>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii] -- <mcp-cmd> [args...]
+  blackbox record-mcp [--out <dir>] [--workspace <dir>] [--snapshot auto|always|none] [--label <text>] [--no-redact] [--redact-pii] -- <cmd> [args...]
+  blackbox record-mcp-http --target <url> [--port <n>] [--host <addr>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
+  blackbox record-llm --target <url> [--port <n>] [--host <addr>] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
+  blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact] [--redact-pii]
   blackbox wrap-config <mcp.json> [--out <file> | --in-place] [--workspace <dir>] [--out-root <dir>] [--only <a,b>] [--unwrap]
   blackbox install-hooks --agent <claude-code|cursor|codex> [--out <file>] [--session <id>]
-  blackbox import --toolwall <log.jsonl> [--out <dir>] [--label <text>] [--no-redact]
+  blackbox import <file> [--format auto|claude-code|codex|atif|toolwall] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
+  blackbox export <atif|otel|evals|md|tooldrift|toolwall> [run] [--out <file>] [--push <otlp-url>] [--header k=v]
+  blackbox keygen [--out <dir>]
+  blackbox sign [run] --key <priv.pem>
+  blackbox watch [run] [--from-start]
   blackbox fork [run] --at <seq> [--intervene <recipe.json>] [--out <dir>] [--sandbox <dir>] [--llm-target <url>] [-- <live-mcp-cmd> [args...]]
   blackbox branches [--root <dir>] [--format text|json]
   blackbox replay-mcp [run] [--mode strict|fuzzy] [--intervene <recipe.json>]
   blackbox replay-llm [run] [--port <n>] [--host <addr>] [--mode fifo|strict]
   blackbox diff <runA> <runB> [--format text|markdown|json] [--fail-on-diff]
-  blackbox taint [run] [--format text|markdown|json] [--min-severity medium|high|critical] [--fail-on-taint]
+  blackbox taint [run] [--format text|markdown|json|sarif] [--min-severity medium|high|critical] [--fail-on-taint]
   blackbox assert [run] --spec <assertions.json> [--format text|json]
   blackbox shrink [run] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--out <dir>]
   blackbox pack [run] --out <bundle.bbx.gz> [--scrub-bodies]
   blackbox unpack <bundle.bbx.gz> --out <dir> [--force]
-  blackbox verify [run]
+  blackbox verify [run] [--pubkey <pub.pem>]
   blackbox inspect [run] [--format text|json]
   blackbox restore [run] [--seq <n>] [--before] --out <dir> [--force]
   blackbox report [run] [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <runB>] [--out <report.html>]
   blackbox export-tooldrift [run] [--which first|last|<seq>] [--out <snapshot.json>]
   blackbox export-toolwall [run] [--out <decisions.jsonl>]
-  blackbox bench <run1> [run2...] [--spec <assertions.json>] [--format text|markdown|json]
+  blackbox bench <run1> [run2...] [--spec <assertions.json>] [--prices <prices.json>] [--format text|markdown|json]
   blackbox mcp [--root <runs-dir>]
   blackbox scorecard [--format text|markdown|json]
   blackbox doctor [--root <dir>] [--format text|json]
@@ -92,17 +101,25 @@ export function parseArgs(argv) {
 
   const positionals = [];
   const flags = {};
+  const setFlag = (key, val) => {
+    if (key === "header") {
+      if (!Array.isArray(flags.header)) flags.header = [];
+      flags.header.push(val);
+    } else {
+      flags[key] = val;
+    }
+  };
   for (let i = 0; i < head.length; i++) {
     const tok = head[i];
     if (tok.startsWith("--")) {
       const eq = tok.indexOf("=");
       if (eq !== -1) {
-        flags[tok.slice(2, eq)] = tok.slice(eq + 1);
+        setFlag(tok.slice(2, eq), tok.slice(eq + 1));
       } else {
         const key = tok.slice(2);
         const next = head[i + 1];
         if (next !== undefined && !next.startsWith("--")) {
-          flags[key] = next;
+          setFlag(key, next);
           i++;
         } else {
           flags[key] = true;
@@ -140,6 +157,14 @@ export async function main(argv) {
         return cmdOpen(parsed);
       case "setup":
         return cmdSetup(parsed);
+      case "watch":
+        return await cmdWatch(parsed);
+      case "export":
+        return await cmdExport(parsed);
+      case "keygen":
+        return cmdKeygen(parsed);
+      case "sign":
+        return cmdSign(parsed);
       case "run":
         return await cmdRun(parsed);
       case "record":
@@ -225,6 +250,7 @@ async function cmdRun({ flags, rest }) {
     snapshotMode: strFlag(flags.snapshot) ?? "auto",
     label: strFlag(flags.label),
     redact: !flags["no-redact"],
+    redactPii: Boolean(flags["redact-pii"]),
   });
   process.stderr.write(
     `[blackbox] saved cassette: ${result.dir} (${result.manifest.eventCount} events, root ${result.manifest.rootHash.slice(0, 12)})\n`,
@@ -244,6 +270,7 @@ async function cmdRecordMcpHttp({ flags }) {
     snapshotMode: strFlag(flags.snapshot) ?? "auto",
     label: strFlag(flags.label),
     redact: !flags["no-redact"],
+    redactPii: Boolean(flags["redact-pii"]),
   });
   process.stdout.write(`${proxy.url}\n`);
   await waitForSignal();
@@ -307,6 +334,7 @@ async function cmdRecord({ flags, rest }) {
     snapshotMode: strFlag(flags.snapshot) ?? "auto",
     label: strFlag(flags.label),
     redact: !flags["no-redact"],
+    redactPii: Boolean(flags["redact-pii"]),
   });
   process.stderr.write(
     `[blackbox] saved combined cassette: ${result.dir} (${result.manifest.eventCount} events, root ${result.manifest.rootHash.slice(0, 12)})\n`,
@@ -326,6 +354,7 @@ async function cmdRecordMcp({ flags, rest }) {
     snapshotMode: strFlag(flags.snapshot) ?? "auto",
     label: strFlag(flags.label),
     redact: !flags["no-redact"],
+    redactPii: Boolean(flags["redact-pii"]),
   });
   process.stderr.write(
     `[blackbox] saved cassette: ${result.dir} (${result.manifest.eventCount} events, root ${result.manifest.rootHash.slice(0, 12)})\n`,
@@ -343,6 +372,7 @@ async function cmdRecordLlm({ flags }) {
     outDir: strFlag(flags.out),
     label: strFlag(flags.label),
     redact: !flags["no-redact"],
+    redactPii: Boolean(flags["redact-pii"]),
   });
   process.stdout.write(`${proxy.url}\n`);
   await waitForSignal();
@@ -363,6 +393,7 @@ async function cmdRecordHook({ flags }) {
     sessionId: strFlag(flags.session),
     append: Boolean(flags.append),
     redact: !flags["no-redact"],
+    redactPii: Boolean(flags["redact-pii"]),
   });
   process.stderr.write(
     `[blackbox] ${res.appended ? "appended hook event" : "saved hook cassette"}: ${res.dir} (seq #${res.seq})\n`,
@@ -370,18 +401,114 @@ async function cmdRecordHook({ flags }) {
   return 0;
 }
 
-function cmdImport({ flags }) {
+function cmdImport({ args, flags }) {
   const toolwallPath = strFlag(flags.toolwall);
-  if (!toolwallPath) throw new Error("import requires --toolwall <log.jsonl>.");
-  const res = importToolwallLog({
-    logPath: toolwallPath,
+  if (toolwallPath) {
+    const res = importToolwallLog({
+      logPath: toolwallPath,
+      outDir: strFlag(flags.out),
+      label: strFlag(flags.label),
+      redact: !flags["no-redact"],
+      redactPii: Boolean(flags["redact-pii"]),
+    });
+    process.stdout.write(
+      `Imported ${res.imported} decision(s) (${res.skipped} skipped) -> ${res.dir}\n`,
+    );
+    return 0;
+  }
+  const filePath = args[0] ?? strFlag(flags.file);
+  if (!filePath) {
+    throw new Error("import requires <file> (claude-code, codex, atif, toolwall) or --toolwall <log.jsonl>.");
+  }
+  const res = importSessionFile({
+    filePath,
+    format: strFlag(flags.format) ?? "auto",
     outDir: strFlag(flags.out),
     label: strFlag(flags.label),
     redact: !flags["no-redact"],
+    redactPii: Boolean(flags["redact-pii"]),
   });
+  process.stdout.write(`Imported ${res.imported} ${res.format} event(s) -> ${res.dir}\n`);
+  return 0;
+}
+
+async function cmdExport({ args, flags }) {
+  const kind = args[0];
+  if (!kind) {
+    throw new Error("export requires <atif|otel|evals|md|tooldrift|toolwall> [run].");
+  }
+  const runRef = args[1] ?? strFlag(flags.cassette);
+  const reader = openRun(runRef, flags);
+  const outPath = strFlag(flags.out) ? resolve(strFlag(flags.out)) : null;
+
+  const writeOut = (text, note) => {
+    if (outPath) {
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, text, "utf8");
+      process.stderr.write(`[blackbox] ${note} -> ${outPath}\n`);
+    } else {
+      process.stdout.write(text);
+    }
+  };
+
+  if (kind === "atif") {
+    const doc = exportAtif(reader);
+    writeOut(`${JSON.stringify(doc, null, 2)}\n`, `exported ATIF (${doc.steps.length} steps)`);
+    return 0;
+  }
+  if (kind === "otel") {
+    const pushUrl = strFlag(flags.push);
+    if (pushUrl) {
+      const headers = parseHeadersList(flags.header);
+      const res = await pushOtelOtlp(reader, pushUrl, headers);
+      process.stdout.write(`Pushed ${res.spanCount} span(s) to ${pushUrl} (HTTP ${res.status})\n`);
+      return 0;
+    }
+    const doc = exportOtelOtlp(reader);
+    writeOut(`${JSON.stringify(doc, null, 2)}\n`, `exported OTLP (${doc.resourceSpans[0].scopeSpans[0].spans.length} spans)`);
+    return 0;
+  }
+  if (kind === "evals") {
+    const doc = exportEvalsJsonl(reader);
+    writeOut(doc.jsonl, `exported ${doc.count} eval row(s)`);
+    return 0;
+  }
+  if (kind === "md" || kind === "markdown") {
+    const md = `${formatIncidentMarkdown(reader)}\n`;
+    writeOut(md, "exported incident summary");
+    return 0;
+  }
+  if (kind === "tooldrift") {
+    return cmdExportTooldrift({ args: runRef ? [runRef] : [], flags });
+  }
+  if (kind === "toolwall") {
+    return cmdExportToolwall({ args: runRef ? [runRef] : [], flags });
+  }
+  throw new Error(`Unsupported export format: ${kind} (expected atif|otel|evals|md|tooldrift|toolwall).`);
+}
+
+function cmdKeygen({ flags }) {
+  const res = generateSigningKeypair(strFlag(flags.out) ?? ".blackbox/keys");
   process.stdout.write(
-    `Imported ${res.imported} decision(s) (${res.skipped} skipped) -> ${res.dir}\n`,
+    `Generated Ed25519 keypair (fingerprint ${res.fingerprint}):\n  private: ${res.privateKeyPath}\n  public:  ${res.publicKeyPath}\n`,
   );
+  return 0;
+}
+
+function cmdSign({ args, flags }) {
+  const key = strFlag(flags.key);
+  if (!key) throw new Error("sign requires --key <private.pem>.");
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const res = signCassette(reader, key);
+  process.stdout.write(
+    `Signed ${res.runId} (root ${res.rootHash.slice(0, 12)}, key ${res.publicKeyFingerprint}) -> ${res.sigPath}\n`,
+  );
+  return 0;
+}
+
+async function cmdWatch({ args, flags }) {
+  const dir = resolveRunRef(args[0] ?? strFlag(flags.cassette), strFlag(flags.root));
+  await watchCassette(dir, { fromStart: Boolean(flags["from-start"]) });
   return 0;
 }
 
@@ -421,8 +548,13 @@ function cmdShow({ args, flags }) {
   if (flags.html) {
     return cmdOpen({ args, flags });
   }
+  const format = flags.md ? "markdown" : (strFlag(flags.format) ?? "text");
+  if (format === "markdown" || format === "md") {
+    process.stdout.write(`${formatIncidentMarkdown(reader)}\n`);
+    return reader.verify().ok ? 0 : 2;
+  }
   const verify = reader.verify();
-  if ((strFlag(flags.format) ?? "text") === "json") {
+  if (format === "json") {
     const taint = verify.ok ? analyzeTaint(reader) : null;
     process.stdout.write(
       `${JSON.stringify({ manifest: reader.manifest, verify, taint, events: reader.readEvents() }, null, 2)}\n`,
@@ -437,7 +569,8 @@ function cmdShow({ args, flags }) {
       `Taint:     ${taint.tainted ? `TAINTED (${taint.findingCount} finding(s))` : "CLEAN"}\n`,
     );
     for (const f of taint.findings.slice(0, 5)) {
-      process.stdout.write(`  [${f.severity.toUpperCase()}] ${f.summary}\n`);
+      const owaspTag = f.owasp?.length ? ` [${f.owasp.join(",")}]` : "";
+      process.stdout.write(`  [${f.severity.toUpperCase()}]${owaspTag} ${f.summary}\n`);
     }
   }
   return verify.ok ? 0 : 2;
@@ -462,8 +595,14 @@ function cmdCheck({ args, flags }) {
   }
   if (strFlag(flags["policy-cmd"])) spec.policyCmd = strFlag(flags["policy-cmd"]);
   const res = evaluateAssertions(reader, spec);
-  if ((strFlag(flags.format) ?? "text") === "json") {
+  const format = strFlag(flags.format) ?? "text";
+  if (format === "json") {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else if (format === "sarif") {
+    const taint = reader.verify().ok ? analyzeTaint(reader) : { findings: [] };
+    process.stdout.write(
+      `${JSON.stringify(formatSarif(reader.manifest.runId, taint.findings ?? [], { checkResult: res }), null, 2)}\n`,
+    );
   } else {
     process.stdout.write(`${formatAssertionsText(res)}\n`);
   }
@@ -505,6 +644,18 @@ function cmdSetup({ flags }) {
 
 function cmdVerify({ args, flags }) {
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const pubkey = strFlag(flags.pubkey);
+  if (pubkey) {
+    const sigRes = verifyCassetteSignature(reader, pubkey);
+    if (sigRes.ok) {
+      process.stdout.write(
+        `OK  ${reader.dir} (signed)\n    events:      ${sigRes.eventCount}\n    rootHash:    ${sigRes.rootHash}\n    fingerprint: ${sigRes.publicKeyFingerprint}\n`,
+      );
+      return 0;
+    }
+    process.stdout.write(`FAIL ${reader.dir}\n${sigRes.errors.map((e) => `    - ${e}`).join("\n")}\n`);
+    return 2;
+  }
   const result = reader.verify();
   process.stdout.write(`${formatVerifyText(reader.dir, result)}\n`);
   return result.ok ? 0 : 2;
@@ -673,6 +824,7 @@ function cmdTaint({ args, flags }) {
   const format = strFlag(flags.format) ?? "text";
   if (format === "json") process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(`${formatTaintMarkdown(report)}\n`);
+  else if (format === "sarif") process.stdout.write(`${JSON.stringify(formatSarif(reader.manifest.runId, report.findings ?? []), null, 2)}\n`);
   else process.stdout.write(`${formatTaintText(report)}\n`);
 
   if (!report.ok) return 2;
@@ -781,6 +933,7 @@ function cmdBench({ args, flags }) {
   if (args.length === 0) throw new Error("bench requires one or more cassette directories.");
   const res = runBench(args, {
     spec: strFlag(flags.spec),
+    prices: strFlag(flags.prices),
     minSeverity: strFlag(flags["min-severity"]) ?? "medium",
   });
   const format = strFlag(flags.format) ?? "text";
@@ -842,6 +995,16 @@ function cmdList({ flags }) {
 
 function strFlag(v) {
   return typeof v === "string" ? v : undefined;
+}
+
+function parseHeadersList(raw) {
+  const headers = {};
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+  for (const item of list) {
+    const eq = item.indexOf("=");
+    if (eq > 0) headers[item.slice(0, eq).trim()] = item.slice(eq + 1).trim();
+  }
+  return headers;
 }
 
 function waitForSignal() {

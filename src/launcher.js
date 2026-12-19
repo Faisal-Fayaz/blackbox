@@ -24,6 +24,7 @@ export async function runWithRecording(options) {
     workspace = process.cwd(),
     snapshotMode = "auto",
     redact = true,
+    redactPii = false,
     env = process.env,
     diag = (msg) => process.stderr.write(`[blackbox] ${msg}\n`),
   } = options;
@@ -46,6 +47,7 @@ export async function runWithRecording(options) {
       ...(anthropicTarget ? { anthropicTarget } : {}),
     },
     redact,
+    redactPii,
   });
 
   if (resolvedWorkspace && snapshotMode !== "none") {
@@ -75,6 +77,7 @@ export async function runWithRecording(options) {
         writer,
         manageLifecycle: false,
         redact,
+        redactPii,
         diag,
       });
       proxies.push(proxy);

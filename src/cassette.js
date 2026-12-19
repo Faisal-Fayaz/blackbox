@@ -42,6 +42,7 @@ export class CassetteWriter {
     this.tapePath = join(this.dir, "tape.jsonl");
     this.manifestPath = join(this.dir, "manifest.json");
     this.redact = options.redact !== false;
+    this.redactPii = Boolean(options.redactPii);
     this.inlineThreshold = options.inlineThreshold ?? INLINE_BLOB_THRESHOLD;
     this.redactionStats = { count: 0 };
 
@@ -63,6 +64,7 @@ export class CassetteWriter {
       command: options.command ?? null,
       source: options.source ?? null,
       redact: this.redact,
+      redactPii: this.redactPii,
       startedAt: this.startedAt,
       finishedAt: null,
       eventCount: 0,
@@ -100,6 +102,7 @@ export class CassetteWriter {
     writer.tapePath = join(resolved, "tape.jsonl");
     writer.manifestPath = manifestPath;
     writer.redact = options.redact !== undefined ? options.redact !== false : reader.manifest.redact !== false;
+    writer.redactPii = options.redactPii !== undefined ? Boolean(options.redactPii) : Boolean(reader.manifest.redactPii);
     writer.inlineThreshold = options.inlineThreshold ?? INLINE_BLOB_THRESHOLD;
     writer.redactionStats = { count: reader.manifest.redactions ?? 0 };
     writer.isNew = false;
@@ -126,7 +129,7 @@ export class CassetteWriter {
   }
 
   putJson(value) {
-    const safe = redactValue(value, { enabled: this.redact, stats: this.redactionStats });
+    const safe = redactValue(value, { enabled: this.redact, pii: this.redactPii, stats: this.redactionStats });
     const serialized = canonicalJson(safe);
     const buf = Buffer.from(serialized, "utf8");
     const { hash, size } = this.putBytes(buf);
@@ -139,12 +142,13 @@ export class CassetteWriter {
    * stay inline for easy grep and debugging.
    */
   append(kind, data = {}, options = {}) {
-    const safeData = redactValue(data, { enabled: this.redact, stats: this.redactionStats });
+    const safeData = redactValue(data, { enabled: this.redact, pii: this.redactPii, stats: this.redactionStats });
     let payloadField = {};
 
     if (options.payload !== undefined) {
       const safePayload = redactValue(options.payload, {
         enabled: this.redact,
+        pii: this.redactPii,
         stats: this.redactionStats,
       });
       const serialized = canonicalJson(safePayload);

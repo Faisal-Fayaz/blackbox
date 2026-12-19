@@ -19,6 +19,7 @@ export async function startLlmRecorder(options) {
     runId = generateRunId("llm"),
     label = null,
     redact = true,
+    redactPii = false,
     writer: sharedWriter = null,
     manageLifecycle = sharedWriter === null,
     onLlmCall = null,
@@ -35,6 +36,7 @@ export async function startLlmRecorder(options) {
       label,
       source: { transport: "http-proxy", target: targetUrl.origin },
       redact,
+      redactPii,
     });
 
   if (manageLifecycle) {

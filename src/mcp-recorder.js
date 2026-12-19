@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import { CassetteWriter, externalizeMediaBlocks, generateRunId } from "./cassette.js";
+import { parseTraceparent } from "./otel.js";
 import { captureWorkspaceSnapshot, diffWorkspaceSnapshots } from "./workspace.js";
 import { join } from "node:path";
 
@@ -23,6 +24,7 @@ export async function recordMcpStdio(options) {
     workspace = null,
     snapshotMode = "auto", // "auto" | "always" | "none"
     redact = true,
+    redactPii = false,
     writer: sharedWriter = null,
     manageLifecycle = sharedWriter === null,
     getCorrelation = null,
@@ -43,6 +45,7 @@ export async function recordMcpStdio(options) {
       command: [command, ...args].join(" "),
       source: { transport: "stdio", command, args },
       redact,
+      redactPii,
     });
 
   const statCache = new Map();
@@ -106,12 +109,16 @@ export async function recordMcpStdio(options) {
 
     const now = performance.now();
     if (msg.id !== undefined && typeof msg.method === "string") {
+      const traceparent = parseTraceparent(msg.params?._meta?.traceparent)
+        ? String(msg.params._meta.traceparent).trim().toLowerCase()
+        : null;
       pendingCalls.set(msg.id, {
         method: msg.method,
         params: msg.params ?? {},
         startedAtMs: now,
         startedIso: new Date().toISOString(),
         callEventSeq: null,
+        traceparent,
       });
 
       if (msg.method === "tools/call") {
@@ -127,6 +134,7 @@ export async function recordMcpStdio(options) {
             rpcId: msg.id,
             tool: name,
             ...(toolMeta?.annotations ? { annotations: toolMeta.annotations } : {}),
+            ...(traceparent ? { traceparent } : {}),
             ...(correlation ?? {}),
           },
           { payload: { arguments: msg.params?.arguments ?? {} } },
@@ -242,6 +250,7 @@ export async function recordMcpStdio(options) {
             isError,
             hasRpcError: Boolean(msg.error),
             ...(toolMeta?.annotations ? { annotations: toolMeta.annotations } : {}),
+            ...(pending.traceparent ? { traceparent: pending.traceparent } : {}),
             ...(pending.correlation ?? {}),
             ...(workspaceDelta ? { workspaceDelta } : {}),
           },

@@ -36,12 +36,12 @@ blackbox open                           # Generate interactive HTML report (--la
 blackbox setup                          # Check environment & show MCP/hook setup
 ```
 
-`[run]` always defaults to `last`, or accepts a number from `blackbox ls` (`1`, `2`), a run ID prefix (`d1aa27`), or a path. Run `blackbox help all` for all 30+ power commands (`fork`, `diff`, `shrink`, `pack`, `bench`, `mcp`, `export-tooldrift`, `export-toolwall`).
+`[run]` always defaults to `last`, or accepts a number from `blackbox ls` (`1`, `2`), a run ID prefix (`d1aa27`), or a path. Run `blackbox help all` for all power commands (`fork`, `diff`, `shrink`, `pack`, `bench`, `export`, `import`, `watch`, `keygen`, `sign`, `mcp`).
 
 From source:
 
 ```bash
-npm test          # 33 tests, zero install required
+npm test          # 44 tests, zero install required
 npm run demo      # records MCP session, runs replay, writes report.html + docs/timeline.svg
 npm run scorecard # executes the frozen 32-case benchmark scorecard v2
 ```
@@ -145,8 +145,11 @@ From that same cassette you can also:
 | | `blackbox assert <cassette> --spec <assertions.json>` |
 | | `blackbox shrink <cassette> [--policy <p>] [--policy-cmd <c>] [--taint] [--error] --out <dir>` |
 | | `blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies]` · `blackbox unpack <bundle.bbx.gz> --out <dir>` |
-| **Interop & Bench** | `blackbox import --toolwall <log.jsonl>` · `blackbox export-toolwall <cassette>` · `blackbox export-tooldrift <cassette>` |
-| | `blackbox bench <run1> [run2...] [--spec <assertions.json>] [--format text\|markdown\|json]` |
+| **Interop & Bench** | `blackbox import <file> [--format auto\|claude-code\|codex\|atif\|toolwall] [--redact-pii]` |
+| | `blackbox export <atif\|otel\|evals\|md\|tooldrift\|toolwall> [run] [--push <url>] [--out <file>]` |
+| | `blackbox keygen [--out <dir>]` · `blackbox sign [run] --key <priv.pem>` · `blackbox verify [run] [--pubkey <pub.pem>]` |
+| | `blackbox watch [run] [--from-start]` · `blackbox show [run] --md` · `blackbox check [run] --format sarif` |
+| | `blackbox bench <run1> [run2...] [--spec <assertions.json>] [--prices <prices.json>] [--format text\|markdown\|json]` |
 | | `blackbox mcp [--root <runs-dir>]` *(read-only token-budgeted MCP server for cassettes)* |
 | | `blackbox scorecard [--format text\|markdown\|json]` |
 | | `blackbox doctor [--root <dir>]` · `blackbox completions <bash\|zsh\|fish>` |

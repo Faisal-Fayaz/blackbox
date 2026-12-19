@@ -2,6 +2,14 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.5.0 — 2026-12-19
+
+- Added auto-detecting session importer (`src/formats.js`) for Claude Code JSONL, Codex CLI JSONL, ATIF JSON/JSONL, and `toolwall` logs (`blackbox import <file>`), plus `ATIF-v1.5` export (`blackbox export atif`).
+- Added OpenTelemetry GenAI + MCP `OTLP/JSON` exporter (`src/otel.js`, `blackbox export otel [--push <url>] [--header k=v]`) and W3C `traceparent` capture from MCP `params._meta` and HTTP headers.
+- Added OWASP MCP Top 10 finding tags (`MCP01`, `MCP03`, `MCP05`, `MCP06`, `MCP08`), mid-session `tools/list` rug-pull detection (`detectRugPulls`), and `SARIF 2.1.0` output (`blackbox check --format sarif`, `blackbox taint --format sarif`).
+- Added zero-dependency Ed25519 cassette signing & verification (`src/signing.js`: `blackbox keygen`, `blackbox sign`, `blackbox verify --pubkey`) and opt-in deterministic PII redaction (`--redact-pii` for emails, SSNs, Luhn-checked cards, phones, and IPv4).
+- Added eval dataset JSONL export (`blackbox export evals` for Langfuse/Braintrust), approximate USD cost estimation (`src/cost.js`) in `show` and `bench` (`--prices <json>`), PR-ready Markdown incident summaries (`blackbox show --md` / `blackbox export md`), and live tailing (`blackbox watch`).
+
 ## 0.4.0 — 2026-12-19
 
 - Simplified CLI around 7 everyday commands (`rec`, `ls`, `show`, `check`, `replay`, `open`, `setup`) and a concise 1-screen `blackbox --help` (all 30+ power commands remain available and documented under `blackbox help all`).

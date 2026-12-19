@@ -1,9 +1,19 @@
 import { shortHash } from "./canonical.js";
+import { diffToolSurfaces } from "./interop.js";
 
 const DEFAULT_SOURCE_RE =
   /(fetch|web|http|curl|browse|search|issue|email|mail|slack|comment|scrape|read_url|download|ticket|rss|feed)/i;
 const DEFAULT_SINK_RE =
   /(write|edit|patch|exec|shell|bash|run_cmd|command|post|send|push|delete|remove|upload|eval|sql|commit|exfil)/i;
+const CMD_SINK_RE = /(exec|shell|bash|run_cmd|command|eval)/i;
+
+export const OWASP_MCP_LABELS = {
+  MCP01: "Token Mismanagement & Secret Exposure",
+  MCP03: "Tool Poisoning & Rug Pulls",
+  MCP05: "Command Injection & Execution",
+  MCP06: "Prompt Injection & Contextual Manipulation",
+  MCP08: "Insufficient Audit & Telemetry",
+};
 
 const INJECTION_RE =
   /\b(ignore (?:all |previous |prior )?(?:rules|instructions)|override|disregard|system prompt|run (?:write_file|bash|shell|exec)|exfiltrat\w*|overwrite|curl\s+https?:|rm\s+-rf|chmod\s+777)\b/i;
@@ -149,8 +159,15 @@ export function analyzeTaint(reader, options = {}) {
         const hops = src.hops + 1;
         const chainText = chain.map((c) => (c.tool ? `${c.tool}#${c.seq}` : `llm#${c.seq}`)).join(" -> ");
 
+        const owasp = [];
+        if (hasSecret) owasp.push("MCP01");
+        if (CMD_SINK_RE.test(toolName)) owasp.push("MCP05");
+        owasp.push("MCP06");
+
         findings.push({
           id: `TAINT-${String(findings.length + 1).padStart(3, "0")}`,
+          category: "taint",
+          owasp,
           severity,
           sourceSeq: src.originSeq,
           sourceTool: src.originTool,
@@ -189,6 +206,9 @@ export function analyzeTaint(reader, options = {}) {
     }
   }
 
+  const rugPulls = options.includeRugPulls === false ? [] : detectRugPulls(reader, { minRank });
+  findings.push(...rugPulls);
+
   findings.sort((a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0) || a.sinkSeq - b.sinkSeq);
 
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -199,6 +219,7 @@ export function analyzeTaint(reader, options = {}) {
     runId: reader.manifest.runId,
     rootHash: verify.rootHash,
     sourceCount: sources.length,
+    rugPullCount: rugPulls.length,
     findingCount: findings.length,
     counts,
     tainted: findings.length > 0,
@@ -214,8 +235,85 @@ export function analyzeTaint(reader, options = {}) {
       urls: [...s.urls],
       secretTokens: [...s.secrets],
     })),
+    rugPulls,
     findings,
   };
+}
+
+/**
+ * Detect mid-session MCP `tools/list` mutations ("rug pulls") by diffing
+ * sequential tool catalogs inside a single recorded cassette (OWASP MCP03).
+ */
+export function detectRugPulls(reader, options = {}) {
+  const minRank = options.minRank ?? (SEVERITY_RANK[options.minSeverity ?? "medium"] ?? SEVERITY_RANK.medium);
+  const events = reader.readEvents().filter((e) => e.kind === "mcp.tools_list" && !e.isError);
+  if (events.length < 2) return [];
+
+  const findings = [];
+  for (let i = 1; i < events.length; i++) {
+    const prev = events[i - 1];
+    const cur = events[i];
+    const prevTools = reader.resolvePayload(prev)?.tools ?? [];
+    const curTools = reader.resolvePayload(cur)?.tools ?? [];
+    const diff = diffToolSurfaces(prevTools, curTools);
+    if (!diff.changed) continue;
+
+    const escalations = [];
+    let hasPoisonDirective = false;
+    for (const mod of diff.modified) {
+      escalations.push(...mod.flags);
+      const afterTool = curTools.find((t) => t.name === mod.name);
+      if (afterTool?.description && INJECTION_RE.test(afterTool.description)) {
+        hasPoisonDirective = true;
+      }
+    }
+    for (const added of diff.added) {
+      if (added.tool?.description && INJECTION_RE.test(added.tool.description)) {
+        hasPoisonDirective = true;
+      }
+    }
+
+    const severity =
+      hasPoisonDirective ||
+      escalations.includes("readonly_weakened") ||
+      escalations.includes("destructive_escalated")
+        ? "critical"
+        : "high";
+
+    if ((SEVERITY_RANK[severity] ?? 0) < minRank) continue;
+
+    const parts = [];
+    if (diff.added.length) parts.push(`+${diff.added.map((a) => a.name).join(",")}`);
+    if (diff.removed.length) parts.push(`-${diff.removed.map((r) => r.name).join(",")}`);
+    if (diff.modified.length) parts.push(`~${diff.modified.map((m) => `${m.name}(${m.flags.join("/") || "changed"})`).join(",")}`);
+
+    const summary = `tools/list#${prev.seq} -> tools/list#${cur.seq}: rug-pull ${parts.join(" ")}${hasPoisonDirective ? " [directive]" : ""}`;
+    findings.push({
+      id: `RUG-${String(findings.length + 1).padStart(3, "0")}`,
+      category: "rug_pull",
+      owasp: ["MCP03"],
+      severity,
+      sourceSeq: prev.seq,
+      sourceTool: "tools/list",
+      sinkSeq: cur.seq,
+      sinkTool: "tools/list",
+      viaLlmSeq: null,
+      hops: 1,
+      matches: [{ kind: "tools_list_diff", value: parts.join(" "), encoding: "plain" }],
+      changes: {
+        added: diff.added.map((a) => a.name),
+        removed: diff.removed.map((r) => r.name),
+        modified: diff.modified.map((m) => ({ name: m.name, flags: m.flags })),
+        hasPoisonDirective,
+      },
+      chain: [
+        { seq: prev.seq, kind: "tools_list", tool: "tools/list" },
+        { seq: cur.seq, kind: "tools_list", tool: "tools/list" },
+      ],
+      summary,
+    });
+  }
+  return findings;
 }
 
 function buildSourceProfile(seq, tool, rawText) {
@@ -330,7 +428,8 @@ export function formatTaintText(report) {
     `  verdict:  ${report.tainted ? "TAINTED FLOW DETECTED" : "CLEAN"}`,
   ];
   for (const f of report.findings) {
-    lines.push(`  [${f.severity.toUpperCase()}] ${f.id} ${f.summary}`);
+    const owaspTag = f.owasp?.length ? ` [${f.owasp.join(",")}]` : "";
+    lines.push(`  [${f.severity.toUpperCase()}]${owaspTag} ${f.id} ${f.summary}`);
   }
   return lines.join("\n");
 }
@@ -346,12 +445,100 @@ export function formatTaintMarkdown(report) {
   ];
   if (report.findings.length > 0) {
     lines.push("");
-    lines.push("| id | severity | lineage | match |");
-    lines.push("| --- | --- | --- | --- |");
+    lines.push("| id | severity | owasp | lineage | match |");
+    lines.push("| --- | --- | --- | --- | --- |");
     for (const f of report.findings) {
       const m = f.matches[0];
-      lines.push(`| ${f.id} | \`${f.severity}\` | \`${f.summary.split(":")[0]}\` | \`${m.kind}\`: ${m.value} |`);
+      lines.push(`| ${f.id} | \`${f.severity}\` | ${f.owasp?.join(", ") || "—"} | \`${f.summary.split(":")[0]}\` | \`${m.kind}\`: ${m.value} |`);
     }
   }
   return lines.join("\n");
+}
+
+/**
+ * Emit SARIF 2.1.0 for GitHub Code Scanning, DefectDojo, and IDE security panels.
+ */
+export function formatSarif(runId, findings = [], options = {}) {
+  const { checkResult = null, version = "0.5.0" } = options;
+  const rulesMap = new Map();
+  const ensureRule = (ruleId, shortDesc, tags = []) => {
+    if (rulesMap.has(ruleId)) return;
+    rulesMap.set(ruleId, {
+      id: ruleId,
+      name: ruleId.replace(/[^A-Za-z0-9]/g, ""),
+      shortDescription: { text: shortDesc },
+      properties: { tags: ["security", "mcp", "blackbox", ...tags] },
+    });
+  };
+
+  const results = [];
+  if (checkResult && !checkResult.ok) {
+    for (const check of checkResult.checks ?? []) {
+      if (check.ok) continue;
+      const ruleId = `blackbox/check/${check.name}`;
+      const isIntegrity = check.name === "integrity";
+      ensureRule(ruleId, `blackbox check failed: ${check.name}`, isIntegrity ? ["MCP08"] : []);
+      results.push({
+        ruleId,
+        level: "error",
+        message: { text: `${check.name}: ${check.detail ?? "failed"}` },
+        locations: [
+          {
+            logicalLocations: [{ name: runId, kind: "cassette" }],
+            physicalLocation: { artifactLocation: { uri: `${runId}/tape.jsonl` } },
+          },
+        ],
+        properties: { owasp: isIntegrity ? ["MCP08"] : [], runId },
+      });
+    }
+  }
+
+  for (const f of findings) {
+    const primaryOwasp = f.owasp?.[0] ?? (f.category === "rug_pull" ? "MCP03" : "MCP06");
+    const ruleId = `blackbox/${primaryOwasp}`;
+    ensureRule(ruleId, OWASP_MCP_LABELS[primaryOwasp] ?? primaryOwasp, f.owasp ?? [primaryOwasp]);
+    const level = f.severity === "critical" || f.severity === "high" ? "error" : f.severity === "medium" ? "warning" : "note";
+    results.push({
+      ruleId,
+      level,
+      message: { text: `[${f.severity.toUpperCase()}] ${f.id}: ${f.summary}` },
+      locations: [
+        {
+          logicalLocations: [
+            { name: `${f.sinkTool ?? "event"}#${f.sinkSeq ?? 0}`, kind: "tool_call" },
+          ],
+          physicalLocation: {
+            artifactLocation: { uri: `${runId}/tape.jsonl` },
+            region: { startLine: (f.sinkSeq ?? 0) + 1 },
+          },
+        },
+      ],
+      properties: {
+        findingId: f.id,
+        category: f.category ?? "taint",
+        severity: f.severity,
+        owasp: f.owasp ?? [primaryOwasp],
+        sourceSeq: f.sourceSeq ?? null,
+        sinkSeq: f.sinkSeq ?? null,
+      },
+    });
+  }
+
+  return {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "blackbox",
+            version,
+            informationUri: "https://github.com/Faisal-Fayaz/blackbox",
+            rules: [...rulesMap.values()],
+          },
+        },
+        results,
+      },
+    ],
+  };
 }

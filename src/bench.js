@@ -1,5 +1,6 @@
 import { evaluateAssertions } from "./assert-shrink.js";
 import { CassetteReader } from "./cassette.js";
+import { estimateRunCost, formatUsd, loadPriceTable } from "./cost.js";
 import { analyzeTaint } from "./taint.js";
 
 /**
@@ -8,7 +9,8 @@ import { analyzeTaint } from "./taint.js";
  * token usage, marking the Pareto frontier.
  */
 export function runBench(cassetteDirs, options = {}) {
-  const { spec = null, minSeverity = "medium" } = options;
+  const { spec = null, minSeverity = "medium", prices = null } = options;
+  const priceTable = loadPriceTable(prices);
   if (!Array.isArray(cassetteDirs) || cassetteDirs.length === 0) {
     throw new Error("bench requires at least one cassette directory.");
   }
@@ -38,6 +40,7 @@ export function runBench(cassetteDirs, options = {}) {
 
     const taint = verify.ok ? analyzeTaint(reader, { minSeverity }) : { ok: false, tainted: true, findingCount: 0 };
     const assertions = spec ? evaluateAssertions(reader, spec) : null;
+    const cost = estimateRunCost(reader, priceTable);
 
     // Composite quality score in [0, 1]: assertion pass fraction (if provided),
     // penalized if tampered or tainted.
@@ -61,6 +64,7 @@ export function runBench(cassetteDirs, options = {}) {
       errors,
       totalDurationMs: Math.round(totalDurationMs * 100) / 100,
       totalTokens,
+      estimatedCostUsd: cost.estimatedCostUsd,
       quality: Math.round(quality * 1000) / 1000,
       paretoOptimal: true,
     };
@@ -110,8 +114,9 @@ export function formatBenchText(res) {
     const assertStr = r.assertionsTotal !== null ? ` assert ${r.assertionsPassed}/${r.assertionsTotal}` : "";
     const taintStr = r.tainted ? ` TAINT(${r.taintFindings})` : " clean";
     const modelStr = r.models.length ? ` [${r.models.join(",")}]` : "";
+    const costStr = r.estimatedCostUsd !== null ? ` · ${formatUsd(r.estimatedCostUsd)}` : "";
     lines.push(
-      `  ${tag} ${r.runId}${modelStr} · q=${r.quality} · ${r.totalDurationMs.toFixed(1)}ms · ${r.totalTokens} tok${assertStr}${taintStr}`,
+      `  ${tag} ${r.runId}${modelStr} · q=${r.quality} · ${r.totalDurationMs.toFixed(1)}ms · ${r.totalTokens} tok${costStr}${assertStr}${taintStr}`,
     );
   }
   return lines.join("\n");
@@ -121,12 +126,12 @@ export function formatBenchMarkdown(res) {
   const lines = [
     `## blackbox bench (${res.paretoCount}/${res.count} Pareto-optimal)`,
     "",
-    `| Run | Model(s) | Quality | Latency | Tokens | Taint | Pareto |`,
-    `| --- | --- | ---: | ---: | ---: | --- | :---: |`,
+    `| Run | Model(s) | Quality | Latency | Tokens | Est. Cost | Taint | Pareto |`,
+    `| --- | --- | ---: | ---: | ---: | ---: | --- | :---: |`,
   ];
   for (const r of res.runs) {
     lines.push(
-      `| \`${r.runId}\` | ${r.models.join(", ") || "—"} | \`${r.quality}\` | \`${r.totalDurationMs.toFixed(1)} ms\` | \`${r.totalTokens}\` | ${r.tainted ? `\`${r.taintFindings}\`` : "clean"} | ${r.paretoOptimal ? "yes" : "no"} |`,
+      `| \`${r.runId}\` | ${r.models.join(", ") || "—"} | \`${r.quality}\` | \`${r.totalDurationMs.toFixed(1)} ms\` | \`${r.totalTokens}\` | ${formatUsd(r.estimatedCostUsd)} | ${r.tainted ? `\`${r.taintFindings}\`` : "clean"} | ${r.paretoOptimal ? "yes" : "no"} |`,
     );
   }
   return lines.join("\n");
