@@ -22,6 +22,7 @@ import {
   formatVerifyText,
   renderHtmlReport,
 } from "./report.js";
+import { analyzeTaint, formatTaintMarkdown, formatTaintText } from "./taint.js";
 import { restoreWorkspaceSnapshot } from "./workspace.js";
 
 const HELP = `blackbox — Flight recorder & counterfactual replay harness for AI agents
@@ -44,6 +45,7 @@ Usage:
   blackbox replay-llm --cassette <dir> [--port <n>] [--host <addr>] [--mode fifo|strict]
 
   blackbox diff <runA> <runB> [--format text|markdown|json] [--fail-on-diff]
+  blackbox taint <cassette> [--format text|markdown|json] [--min-severity medium|high|critical] [--fail-on-taint]
   blackbox verify <cassette>
   blackbox inspect <cassette> [--format text|json]
   blackbox restore <cassette> [--seq <n>] [--before] --out <dir> [--force]
@@ -130,6 +132,8 @@ export async function main(argv) {
         return await cmdReplayLlm(parsed);
       case "diff":
         return cmdDiff(parsed);
+      case "taint":
+        return cmdTaint(parsed);
       case "report":
         return cmdReport(parsed);
       case "export-tooldrift":
@@ -480,6 +484,23 @@ function cmdDiff({ args, flags }) {
 
   if (!diff.ok) return 2;
   if (flags["fail-on-diff"] && !diff.identical) return 3;
+  return 0;
+}
+
+function cmdTaint({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("taint requires <cassette>.");
+  const reader = new CassetteReader(dir);
+  const report = analyzeTaint(reader, {
+    minSeverity: strFlag(flags["min-severity"]) ?? "medium",
+  });
+  const format = strFlag(flags.format) ?? "text";
+  if (format === "json") process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  else if (format === "markdown") process.stdout.write(`${formatTaintMarkdown(report)}\n`);
+  else process.stdout.write(`${formatTaintText(report)}\n`);
+
+  if (!report.ok) return 2;
+  if (flags["fail-on-taint"] && report.tainted) return 4;
   return 0;
 }
 
