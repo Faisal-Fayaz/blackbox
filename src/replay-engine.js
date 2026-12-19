@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 
 import { canonicalJson, diffJson } from "./canonical.js";
 import { diffToolSurfaces, evaluateExternalPolicy, evaluatePolicy, loadPolicy } from "./interop.js";
+import { diffWorkspaceSnapshots } from "./workspace.js";
 
 /**
  * Normalize an intervention recipe JSON (single intervention object, array,
@@ -250,8 +251,18 @@ export function runCounterfactualReplay(reader, recipeInput, options = {}) {
     else if (status === "cascaded_stale") tally.cascadedStale++;
 
     const wsChanges = ev.workspaceDelta?.changes ?? [];
+    let wsDiffs = [];
     if (status !== "unchanged" && wsChanges.length > 0) {
       for (const ch of wsChanges) impactedWorkspacePaths.add(ch.path);
+      if (ev.workspaceDelta?.beforeRef && ev.workspaceDelta?.afterRef) {
+        try {
+          const beforeSnap = reader.readBlobJson(ev.workspaceDelta.beforeRef);
+          const afterSnap = reader.readBlobJson(ev.workspaceDelta.afterRef);
+          wsDiffs = diffWorkspaceSnapshots(beforeSnap, afterSnap, reader, { includeTextDiff: true });
+        } catch {
+          wsDiffs = [];
+        }
+      }
     }
 
     timeline.push({
@@ -270,6 +281,7 @@ export function runCounterfactualReplay(reader, recipeInput, options = {}) {
       ...(ev.causedByLlmSeq !== undefined ? { causedByLlmSeq: ev.causedByLlmSeq } : {}),
       ...(ev.causedByToolCallId ? { causedByToolCallId: ev.causedByToolCallId } : {}),
       ...(wsChanges.length > 0 ? { workspaceChanges: wsChanges } : {}),
+      ...(wsDiffs.length > 0 ? { workspaceDiffs: wsDiffs } : {}),
     });
   }
 

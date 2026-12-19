@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { diffLines, sha256 } from "./canonical.js";
 import { isSensitiveFile, redactString } from "./redact.js";
@@ -21,116 +22,161 @@ const DEFAULT_MAX_FILES = 2000;
 const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
 
 /**
+ * List workspace files honoring `.gitignore` when inside a git repository,
+ * falling back to a safe recursive walk otherwise.
+ */
+function listCandidateFiles(root, ignoredDirs, maxFiles) {
+  try {
+    const out = execFileSync(
+      "git",
+      ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+      { encoding: "buffer", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 },
+    );
+    const items = out
+      .toString("utf8")
+      .split("\0")
+      .filter((rel) => rel.length > 0 && !rel.startsWith(".blackbox/"));
+    items.sort();
+    return { source: "git", files: items.slice(0, maxFiles), truncated: items.length > maxFiles };
+  } catch {
+    const files = [];
+    let truncated = false;
+    function walk(dir) {
+      if (files.length >= maxFiles) {
+        truncated = true;
+        return;
+      }
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (files.length >= maxFiles) {
+          truncated = true;
+          return;
+        }
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (ignoredDirs.has(entry.name)) continue;
+          walk(full);
+          continue;
+        }
+        files.push(relative(root, full).replace(/\\/g, "/"));
+      }
+    }
+    walk(root);
+    return { source: "walk", files, truncated };
+  }
+}
+
+/**
  * Capture a lightweight, content-addressed snapshot of a workspace directory.
- * Stores text blobs in the cassette (redacted at write time unless disabled)
- * and records hashes/sizes for every included file. Sensitive files (.env*,
- * private keys, credential stores) are excluded from content capture.
+ * Uses `git ls-files` (respecting `.gitignore`) when available and supports an
+ * optional `statCache` Map so unchanged files skip re-reading and re-hashing
+ * across sequential tool calls.
  */
 export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
   const root = resolve(workspaceDir);
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   const ignoredDirs = options.ignoredDirs ?? DEFAULT_IGNORED_DIRS;
+  const statCache = options.statCache ?? null;
 
   const files = {};
   const skipped = { sensitive: 0, binary: 0, large: 0, symlinks: 0, truncated: false };
-  let count = 0;
+  let cacheHits = 0;
+  let source = "none";
 
   if (!existsSync(root)) {
-    return { root, fileCount: 0, files, skipped };
+    return { root, source, fileCount: 0, cacheHits, files, skipped };
   }
 
-  function walk(currentDir) {
-    if (count >= maxFiles) {
-      skipped.truncated = true;
-      return;
-    }
-    let entries;
+  const listing = listCandidateFiles(root, ignoredDirs, maxFiles);
+  source = listing.source;
+  if (listing.truncated) skipped.truncated = true;
+
+  let count = 0;
+  for (const rel of listing.files) {
+    const normalized = rel.replace(/\\/g, "/");
+    const fullPath = join(root, rel);
+    let st;
     try {
-      entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
-        a.name.localeCompare(b.name),
-      );
+      st = lstatSync(fullPath);
     } catch {
-      return;
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      skipped.symlinks++;
+      continue;
+    }
+    if (!st.isFile()) continue;
+
+    if (isSensitiveFile(normalized)) {
+      skipped.sensitive++;
+      files[normalized] = { excluded: "sensitive", size: st.size };
+      count++;
+      continue;
     }
 
-    for (const entry of entries) {
-      if (count >= maxFiles) {
-        skipped.truncated = true;
-        return;
-      }
-      const fullPath = join(currentDir, entry.name);
-      const rel = relative(root, fullPath).replace(/\\/g, "/");
-
-      if (entry.isDirectory()) {
-        if (ignoredDirs.has(entry.name)) continue;
-        walk(fullPath);
-        continue;
-      }
-
-      let st;
-      try {
-        st = lstatSync(fullPath);
-      } catch {
-        continue;
-      }
-      if (st.isSymbolicLink()) {
-        skipped.symlinks++;
-        continue;
-      }
-      if (!st.isFile()) continue;
-
-      if (isSensitiveFile(rel)) {
-        skipped.sensitive++;
-        files[rel] = { excluded: "sensitive", size: st.size };
+    if (statCache) {
+      const cached = statCache.get(normalized);
+      if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+        files[normalized] = cached.entry;
+        if (cached.entry.reason === "large") skipped.large++;
+        if (cached.entry.reason === "binary") skipped.binary++;
+        cacheHits++;
         count++;
         continue;
       }
+    }
 
-      if (st.size > maxFileBytes) {
-        skipped.large++;
-        const buf = readFileSync(fullPath);
-        files[rel] = { hash: sha256(buf), size: st.size, stored: false, reason: "large" };
-        count++;
-        continue;
-      }
-
+    let entry;
+    if (st.size > maxFileBytes) {
+      skipped.large++;
+      const buf = readFileSync(fullPath);
+      entry = { hash: sha256(buf), size: st.size, stored: false, reason: "large" };
+    } else {
       const buf = readFileSync(fullPath);
       if (looksBinary(buf)) {
         skipped.binary++;
-        files[rel] = { hash: sha256(buf), size: st.size, stored: false, reason: "binary" };
-        count++;
-        continue;
-      }
-
-      let text = buf.toString("utf8");
-      let redacted = false;
-      if (writer.redact) {
-        const before = writer.redactionStats.count;
-        const scrubbed = redactString(text, writer.redactionStats);
-        if (writer.redactionStats.count > before) {
-          text = scrubbed;
-          redacted = true;
+        entry = { hash: sha256(buf), size: st.size, stored: false, reason: "binary" };
+      } else {
+        let text = buf.toString("utf8");
+        let redacted = false;
+        if (writer.redact) {
+          const before = writer.redactionStats.count;
+          const scrubbed = redactString(text, writer.redactionStats);
+          if (writer.redactionStats.count > before) {
+            text = scrubbed;
+            redacted = true;
+          }
         }
+        const storedBuf = Buffer.from(text, "utf8");
+        const { hash, size } = writer.putBytes(storedBuf);
+        entry = {
+          ref: `sha256:${hash}`,
+          hash,
+          size,
+          stored: true,
+          ...(redacted ? { redacted: true } : {}),
+        };
       }
-
-      const storedBuf = Buffer.from(text, "utf8");
-      const { hash, size } = writer.putBytes(storedBuf);
-      files[rel] = {
-        ref: `sha256:${hash}`,
-        hash,
-        size,
-        stored: true,
-        ...(redacted ? { redacted: true } : {}),
-      };
-      count++;
     }
-  }
 
-  walk(root);
+    files[normalized] = entry;
+    if (statCache) {
+      statCache.set(normalized, { size: st.size, mtimeMs: st.mtimeMs, entry });
+    }
+    count++;
+  }
 
   const snapshot = {
     root,
+    source,
     fileCount: count,
     files,
     skipped,
@@ -139,8 +185,109 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
   return {
     snapshotRef: stored.ref,
     snapshotHash: stored.hash,
+    source,
+    cacheHits,
     fileCount: count,
     files,
+    skipped,
+  };
+}
+
+/**
+ * Find the snapshot reference representing the workspace at event `seq`
+ * (or right before `seq` when `before: true`).
+ */
+export function findSnapshotRefForSeq(reader, seq = null, options = {}) {
+  const { before = false } = options;
+  const events = reader.readEvents();
+  const targetSeq = seq === null || seq === undefined ? (events.at(-1)?.seq ?? 0) : Number(seq);
+
+  let chosen = null;
+  for (const ev of events) {
+    if (ev.seq > targetSeq) break;
+    if (before && ev.seq === targetSeq && ev.workspaceDelta?.beforeRef) {
+      return { seq: ev.seq, snapshotRef: ev.workspaceDelta.beforeRef, source: "delta.before" };
+    }
+    if (before && ev.seq === targetSeq) {
+      break;
+    }
+    if (ev.kind === "workspace.snapshot" && ev.snapshotRef) {
+      chosen = { seq: ev.seq, snapshotRef: ev.snapshotRef, source: `workspace.snapshot:${ev.phase}` };
+    } else if (ev.workspaceDelta?.afterRef) {
+      chosen = { seq: ev.seq, snapshotRef: ev.workspaceDelta.afterRef, source: "delta.after" };
+    }
+  }
+
+  if (!chosen) {
+    throw new Error(`No workspace snapshot found at or before seq=${targetSeq} in ${reader.dir}`);
+  }
+  return chosen;
+}
+
+/**
+ * Materialize a recorded workspace snapshot into a clean directory (jailed
+ * against path traversal). Refuses to write into a non-empty directory unless
+ * `force: true` is passed.
+ */
+export function restoreWorkspaceSnapshot(reader, options = {}) {
+  const {
+    seq = null,
+    before = false,
+    outDir,
+    force = false,
+    allowTampered = false,
+  } = options;
+
+  if (!outDir) throw new Error("restore requires --out <dir>.");
+  const verify = reader.verify();
+  if (!verify.ok && !allowTampered) {
+    throw new Error(`Cassette verification failed before restore: ${verify.errors.join("; ")}`);
+  }
+
+  const dest = resolve(outDir);
+  if (existsSync(dest)) {
+    const existing = readdirSync(dest);
+    if (existing.length > 0 && !force) {
+      throw new Error(`Refusing to restore into non-empty directory ${dest} (pass --force to overwrite).`);
+    }
+  } else {
+    mkdirSync(dest, { recursive: true });
+  }
+
+  const refInfo = findSnapshotRefForSeq(reader, seq, { before });
+  const snap = reader.readBlobJson(refInfo.snapshotRef);
+  const files = snap?.files ?? {};
+
+  const restored = [];
+  const skipped = [];
+
+  for (const [rel, meta] of Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) {
+    if (isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
+      throw new Error(`Unsafe snapshot path rejected during restore: ${rel}`);
+    }
+    const targetPath = resolve(join(dest, rel));
+    if (targetPath !== dest && !targetPath.startsWith(`${dest}/`)) {
+      throw new Error(`Snapshot path escapes target directory: ${rel}`);
+    }
+
+    if (!meta?.stored || !meta?.ref) {
+      skipped.push({ path: rel, reason: meta?.excluded ?? meta?.reason ?? "not_stored" });
+      continue;
+    }
+
+    const bytes = reader.readBlobBytes(meta.ref);
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, bytes);
+    restored.push(rel);
+  }
+
+  return {
+    outDir: dest,
+    snapshotSeq: refInfo.seq,
+    snapshotRef: refInfo.snapshotRef,
+    source: refInfo.source,
+    restoredCount: restored.length,
+    restored,
     skipped,
   };
 }
@@ -204,6 +351,19 @@ export function diffWorkspaceSnapshots(beforeSnap, afterSnap, reader = null, opt
   }
 
   return changes;
+}
+
+export function formatUnifiedDiff(change, indent = "    ") {
+  const lines = [`${indent}--- a/${change.path}`, `${indent}+++ b/${change.path}`];
+  const hunks = change.diff?.hunks ?? [];
+  for (const h of hunks) {
+    if (h.op === "add") lines.push(`${indent}+ ${h.text}`);
+    else if (h.op === "del") lines.push(`${indent}- ${h.text}`);
+    else if (h.op === "gap") lines.push(`${indent}  …`);
+    else if (h.op === "note") lines.push(`${indent}  ${h.text}`);
+    else lines.push(`${indent}  ${h.text}`);
+  }
+  return lines.join("\n");
 }
 
 function looksBinary(buf) {

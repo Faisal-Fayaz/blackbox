@@ -1,5 +1,5 @@
 import { shortHash, truncatePreview } from "./canonical.js";
-import { diffWorkspaceSnapshots } from "./workspace.js";
+import { diffWorkspaceSnapshots, formatUnifiedDiff } from "./workspace.js";
 
 export function formatVerifyText(dir, result) {
   if (result.ok) {
@@ -81,6 +81,15 @@ export function formatReplayText(report) {
   );
   if (br.impactedWorkspacePaths.length > 0) {
     lines.push(`Impacted files: ${br.impactedWorkspacePaths.join(", ")}`);
+    for (const row of report.timeline) {
+      if (!row.workspaceDiffs || row.workspaceDiffs.length === 0) continue;
+      for (const ch of row.workspaceDiffs) {
+        if (ch.diff) {
+          lines.push(`  [seq #${row.seq}] ${ch.status}: ${ch.path}`);
+          lines.push(formatUnifiedDiff(ch, "    "));
+        }
+      }
+    }
   }
 
   if (report.interventionsApplied.length > 0) {

@@ -45,20 +45,22 @@ export async function recordMcpStdio(options) {
       redact,
     });
 
+  const statCache = new Map();
   let latestSnapshot = null;
   let initialSnapshotRef = null;
   if (manageLifecycle && workspace && snapshotMode !== "none") {
-    latestSnapshot = captureWorkspaceSnapshot(workspace, writer);
+    latestSnapshot = captureWorkspaceSnapshot(workspace, writer, { statCache });
     initialSnapshotRef = latestSnapshot.snapshotRef;
     writer.append("workspace.snapshot", {
       phase: "start",
       root: workspace,
       snapshotRef: latestSnapshot.snapshotRef,
+      source: latestSnapshot.source,
       fileCount: latestSnapshot.fileCount,
       skipped: latestSnapshot.skipped,
     });
   } else if (workspace && snapshotMode !== "none") {
-    latestSnapshot = captureWorkspaceSnapshot(workspace, writer);
+    latestSnapshot = captureWorkspaceSnapshot(workspace, writer, { statCache });
     initialSnapshotRef = latestSnapshot.snapshotRef;
   }
 
@@ -210,7 +212,7 @@ export async function recordMcpStdio(options) {
 
         let workspaceDelta = null;
         if (workspace && snapshotMode !== "none" && latestSnapshot) {
-          const nextSnap = captureWorkspaceSnapshot(workspace, writer);
+          const nextSnap = captureWorkspaceSnapshot(workspace, writer, { statCache });
           const changes = diffWorkspaceSnapshots(latestSnapshot, nextSnap, null, {
             includeTextDiff: false,
           });
@@ -332,7 +334,7 @@ export async function recordMcpStdio(options) {
   let finalSnapshotRef = null;
   if (manageLifecycle) {
     if (workspace && snapshotMode !== "none") {
-      const endSnap = captureWorkspaceSnapshot(workspace, writer);
+      const endSnap = captureWorkspaceSnapshot(workspace, writer, { statCache });
       finalSnapshotRef = endSnap.snapshotRef;
       writer.append("workspace.snapshot", {
         phase: "end",

@@ -21,6 +21,7 @@ import {
   formatVerifyText,
   renderHtmlReport,
 } from "./report.js";
+import { restoreWorkspaceSnapshot } from "./workspace.js";
 
 const HELP = `blackbox — Flight recorder & counterfactual replay harness for AI agents
 
@@ -42,6 +43,7 @@ Usage:
   blackbox diff <runA> <runB> [--format text|markdown|json] [--fail-on-diff]
   blackbox verify <cassette>
   blackbox inspect <cassette> [--format text|json]
+  blackbox restore <cassette> [--seq <n>] [--before] --out <dir> [--force]
   blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--out <report.html>]
   blackbox export-tooldrift <cassette> [--which first|last|<seq>] [--out <snapshot.json>]
   blackbox export-toolwall <cassette> [--out <decisions.jsonl>]
@@ -111,6 +113,8 @@ export async function main(argv) {
         return cmdVerify(parsed);
       case "inspect":
         return cmdInspect(parsed);
+      case "restore":
+        return cmdRestore(parsed);
       case "replay":
         return cmdReplay(parsed);
       case "replay-mcp":
@@ -352,6 +356,28 @@ function buildRecipeInput(flags) {
     };
   }
   return null;
+}
+
+function cmdRestore({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("restore requires <cassette>.");
+  const outDir = strFlag(flags.out);
+  if (!outDir) throw new Error("restore requires --out <dir>.");
+  const reader = new CassetteReader(dir);
+  const seq = flags.seq !== undefined ? Number(flags.seq) : null;
+  const res = restoreWorkspaceSnapshot(reader, {
+    seq,
+    before: Boolean(flags.before),
+    outDir,
+    force: Boolean(flags.force),
+  });
+  process.stdout.write(
+    `Restored ${res.restoredCount} file(s) from seq #${res.snapshotSeq} (${res.source}) -> ${res.outDir}\n`,
+  );
+  if (res.skipped.length > 0) {
+    process.stdout.write(`Skipped ${res.skipped.length} excluded/unstored file(s)\n`);
+  }
+  return 0;
 }
 
 function cmdReplay({ args, flags }) {

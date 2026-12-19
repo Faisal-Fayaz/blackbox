@@ -45,9 +45,10 @@ export async function startMcpHttpRecorder(options) {
       redact,
     });
 
+  const statCache = new Map();
   let latestSnapshot = null;
   if (workspace && snapshotMode !== "none") {
-    latestSnapshot = captureWorkspaceSnapshot(workspace, writer);
+    latestSnapshot = captureWorkspaceSnapshot(workspace, writer, { statCache });
     if (manageLifecycle) {
       writer.append("workspace.snapshot", {
         phase: "start",
@@ -320,7 +321,7 @@ function recordRpcOutcome(msg, pending, entry, ctx) {
     let workspaceDelta = null;
     const latest = ctx.getLatestSnapshot();
     if (workspace && snapshotMode !== "none" && latest) {
-      const nextSnap = captureWorkspaceSnapshot(workspace, writer);
+      const nextSnap = captureWorkspaceSnapshot(workspace, writer, { statCache });
       const changes = diffWorkspaceSnapshots(latest, nextSnap, null, { includeTextDiff: false });
       if (changes.length > 0 || snapshotMode === "always") {
         workspaceDelta = {
