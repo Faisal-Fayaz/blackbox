@@ -5,7 +5,7 @@
   <line x1="0" y1="62" x2="800" y2="62" stroke="#252c31"/>
   <rect x="24" y="24" width="8" height="8" fill="#4af699"/>
   <text x="42" y="33" fill="#e8eef0" font-size="13" font-weight="600" letter-spacing="1.2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">BLACKBOX // COUNTERFACTUAL TIMELINE</text>
-  <text x="42" y="49" fill="#8a98a0" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">baseline: demo-run · root c754b3f286d5 · verified</text>
+  <text x="42" y="49" fill="#8a98a0" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">baseline: demo-run · root 1c20cdb58cd3 · verified</text>
   <text x="776" y="33" text-anchor="end" fill="#f6c44a" font-size="11" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">DIVERGED @ #6</text>
   <text x="776" y="49" text-anchor="end" fill="#8a98a0" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">3 impacted · config/auth.json</text>
 

@@ -2,11 +2,14 @@
 
 All notable changes to `blackbox` are documented here.
 
-## [Unreleased]
+## 0.3.0 — 2026-12-19
 
-- Added tag-triggered release workflow (`.github/workflows/release.yml`) using npm Trusted Publishing (OIDC + `--provenance`).
-- Dropped leading `./` from `package.json` `bin.blackbox` to silence npm's normalize warning, added `homepage`/`bugs`, and included `docs/timeline.svg` in the npm tarball.
-- Added CI/npm/Node/license badges, `npm`/`npx` install commands, and MCP security suite cross-links to `README.md`.
+- Added side-by-side branch comparison panel (`blackbox report --branch <cassetteB>`) and clickable taint lineage banner/inspector section inside `report.html`.
+- Upgraded taint lineage (`src/taint.js`) with zero-width stripping, URL percent-decoding, printable base64 decoding (fixing `=` padding boundaries), multi-hop carrier propagation, and source-path severity tuning.
+- Upgraded frozen benchmark scorecard to v2 (**32 cases**: 10 benign incl. source-path decoys, 12 attacks incl. base64/URL/zero-width/multi-hop, 6 tamper cases, 4 secret redaction cases — reporting precision, recall, and F1).
+- Added multi-model/branch Pareto benchmark (`blackbox bench <run1> [run2...] [--spec <assertions.json>]`).
+- Added root-jailed, token-budgeted read-only MCP server for cassettes (`blackbox mcp [--root <runs-dir>]` with 6 read-only tools).
+- Added tag-triggered release workflow (`.github/workflows/release.yml`) using npm Trusted Publishing (OIDC + `--provenance`), cleaned `package.json` `bin.blackbox`, added `homepage`/`bugs`, bundled `docs/timeline.svg`, and added README badges + MCP security suite links.
 
 ## 0.2.0 — 2026-12-19
 

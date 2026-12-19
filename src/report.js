@@ -1,4 +1,5 @@
 import { shortHash, truncatePreview } from "./canonical.js";
+import { analyzeTaint } from "./taint.js";
 import { diffWorkspaceSnapshots, formatUnifiedDiff } from "./workspace.js";
 
 export function formatVerifyText(dir, result) {
@@ -194,9 +195,13 @@ export function formatDiffMarkdown(diff) {
  * Generate a self-contained instrument-panel HTML flight-recorder report
  * (zero external requests, monochrome chassis, single phosphor accent).
  */
-export function renderHtmlReport(reader, replayReport = null) {
+export function renderHtmlReport(reader, replayReport = null, options = {}) {
   const verify = reader.verify();
   const events = reader.readEvents();
+  const taintReport = options.taintReport !== undefined
+    ? options.taintReport
+    : (verify.ok ? analyzeTaint(reader) : null);
+  const branchDiff = options.branchDiff ?? null;
 
   const enrichedEvents = events.map((ev, idx) => {
     let payload = null;
@@ -255,6 +260,8 @@ export function renderHtmlReport(reader, replayReport = null) {
     manifest: reader.manifest,
     verify,
     maxDuration,
+    taintSummary: taintReport && taintReport.ok ? taintReport : null,
+    branchDiff: branchDiff && branchDiff.ok ? branchDiff : null,
     replaySummary: replayReport
       ? {
           ok: replayReport.ok,
@@ -493,6 +500,8 @@ export function renderHtmlReport(reader, replayReport = null) {
   <div id="metrics" class="metrics mono"></div>
 </header>
 <div id="replay-banner" class="banner" style="display:none"></div>
+<div id="taint-banner" class="banner" style="display:none"></div>
+<div id="branch-panel" class="section" style="display:none; margin:12px 20px 0"></div>
 <div class="controls">
   <input id="search" type="search" placeholder="Filter events by kind, tool, payload..." />
   <select id="filter-status">
@@ -537,6 +546,47 @@ if (DATA.replaySummary && DATA.replaySummary.ok) {
       : "") +
     '<span class="mono">impacted: ' + br.totalImpacted +
     " (mod " + br.modified + ", blk " + br.blocked + ", err " + br.errored + ", stale " + br.cascadedStale + ")</span>";
+}
+
+if (DATA.taintSummary && DATA.taintSummary.tainted) {
+  const ts = DATA.taintSummary;
+  const tb = document.getElementById("taint-banner");
+  tb.style.display = "flex";
+  const chips = ts.findings.slice(0, 6).map((f) => {
+    const cls = f.severity === "critical" || f.severity === "high" ? "errored" : "modified";
+    return '<span class="badge ' + cls + '" style="cursor:pointer" data-jump="' + f.sinkSeq + '">' +
+      esc(f.severity + ": " + f.sourceTool + "#" + f.sourceSeq + (f.viaLlmSeq !== null ? " -> llm#" + f.viaLlmSeq : "") + " -> " + f.sinkTool + "#" + f.sinkSeq) +
+      "</span>";
+  }).join(" ");
+  tb.innerHTML = '<span class="badge errored">TAINT ' + ts.findingCount + "</span> " + chips;
+  for (const el of tb.querySelectorAll("[data-jump]")) {
+    el.addEventListener("click", () => {
+      selectedSeq = Number(el.dataset.jump);
+      renderTape();
+      renderInspector();
+    });
+  }
+}
+
+if (DATA.branchDiff) {
+  const bd = DATA.branchDiff;
+  const bp = document.getElementById("branch-panel");
+  bp.style.display = "block";
+  const rowsHtml = bd.steps.map((s) => {
+    const badgeCls = s.status === "identical" ? "ok" : "modified";
+    const left = s.toolA ?? s.tool ?? s.kindA ?? s.kind ?? "—";
+    const right = s.toolB ?? s.tool ?? s.kindB ?? s.kind ?? "—";
+    return '<div style="display:grid;grid-template-columns:52px 92px 1fr 1fr;gap:8px;padding:6px 12px;border-top:1px solid var(--rule);font-size:12px" class="mono">' +
+      '<span style="color:var(--muted)">#' + s.index + "</span>" +
+      '<span class="badge ' + badgeCls + '" style="text-align:center">' + esc(s.status) + "</span>" +
+      "<span>" + esc(left) + "</span>" +
+      "<span>" + esc(right) + (s.diffs?.length ? " (" + s.diffs.length + " diff)" : "") + "</span>" +
+    "</div>";
+  }).join("");
+  bp.innerHTML =
+    '<div class="section-head"><span>Branch comparison · ' + esc(bd.runA.runId) + " vs " + esc(bd.runB.runId) +
+    '</span><span class="mono">' + bd.summary.equal + "/" + bd.summary.total + " identical</span></div>" +
+    rowsHtml;
 }
 
 let selectedSeq = DATA.replaySummary?.firstDivergence?.seq ?? DATA.events[0]?.seq ?? 0;
@@ -614,6 +664,14 @@ function renderInspector() {
     html += '<div class="section"><div class="section-head"><span>Counterfactual Replay</span><span class="badge ' +
       esc(ev.replay.status) + '">' + esc(ev.replay.status) + "</span></div>" +
       "<pre>" + esc(JSON.stringify(ev.replay, null, 2)) + "</pre></div>";
+  }
+
+  if (DATA.taintSummary && DATA.taintSummary.findings) {
+    const related = DATA.taintSummary.findings.filter((f) => f.sourceSeq === ev.seq || f.sinkSeq === ev.seq || f.viaLlmSeq === ev.seq);
+    if (related.length > 0) {
+      html += '<div class="section"><div class="section-head"><span>Taint Lineage</span><span class="badge errored">' +
+        related.length + " flow(s)</span></div><pre>" + esc(JSON.stringify(related, null, 2)) + "</pre></div>";
+    }
   }
 
   if (ev.workspaceDiffs && ev.workspaceDiffs.length > 0) {

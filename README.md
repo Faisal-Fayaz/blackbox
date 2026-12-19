@@ -24,24 +24,24 @@ npx --package=blackbox-agent blackbox --help
 From source:
 
 ```bash
-npm test          # 30 tests, zero install required
+npm test          # 33 tests, zero install required
 npm run demo      # records MCP session, runs replay, writes report.html + docs/timeline.svg
-npm run scorecard # executes the frozen 18-case benchmark scorecard
+npm run scorecard # executes the frozen 32-case benchmark scorecard v2
 ```
 
-## Frozen Scorecard v1
+## Frozen Scorecard v2
 
 Reproduce with `blackbox scorecard --format markdown` (or `npm run scorecard` from source):
 
 | Metric | Result |
 | --- | --- |
-| Attack / incident recall | `6/6` |
-| Benign false positives | `0/6` |
-| Tampered cassettes caught | `4/4` |
-| Raw secret leaks on disk | `0/2` |
-| Avg verify latency | `0.14 ms` |
-| Avg taint latency | `0.45 ms` |
-| Avg replay latency | `0.28 ms` |
+| Attack / incident recall | `12/12` (F1 `1`) |
+| Benign false positives | `0/10` (P `1`) |
+| Tampered cassettes caught | `6/6` |
+| Raw secret leaks on disk | `0/4` |
+| Avg verify latency | `0.12 ms` |
+| Avg taint latency | `0.28 ms` |
+| Avg replay latency | `0.24 ms` |
 
 ## Why this exists
 
@@ -102,7 +102,7 @@ From that same cassette you can also:
 | | `blackbox install-hooks --agent <claude-code\|cursor\|codex>` |
 | **Inspect & Time-Travel** | `blackbox verify <cassette>` · `blackbox inspect <cassette>` · `blackbox list` |
 | | `blackbox restore <cassette> [--seq <n>] [--before] --out <dir> [--force]` |
-| | `blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--out <report.html>]` |
+| | `blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <cassetteB>] [--out <report.html>]` |
 | **Replay & Fork** | `blackbox replay --cassette <dir> [--intervene <r>] [--policy <p>] [--policy-cmd <c>] [--format text\|markdown\|json] [--fail-on-divergence]` |
 | | `blackbox fork --cassette <dir> --at <seq> [--intervene <r>] [--sandbox <dir>] [--llm-target <url>] -- <mcp-cmd>` |
 | | `blackbox branches [--root <dir>] [--format text\|json]` |
@@ -114,6 +114,8 @@ From that same cassette you can also:
 | | `blackbox shrink <cassette> [--policy <p>] [--policy-cmd <c>] [--taint] [--error] --out <dir>` |
 | | `blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies]` · `blackbox unpack <bundle.bbx.gz> --out <dir>` |
 | **Interop & Bench** | `blackbox import --toolwall <log.jsonl>` · `blackbox export-toolwall <cassette>` · `blackbox export-tooldrift <cassette>` |
+| | `blackbox bench <run1> [run2...] [--spec <assertions.json>] [--format text\|markdown\|json]` |
+| | `blackbox mcp [--root <runs-dir>]` *(read-only token-budgeted MCP server for cassettes)* |
 | | `blackbox scorecard [--format text\|markdown\|json]` |
 
 ### Exit codes

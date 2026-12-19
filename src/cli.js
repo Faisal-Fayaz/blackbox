@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { evaluateAssertions, formatAssertionsText, shrinkCassette } from "./assert-shrink.js";
+import { formatBenchMarkdown, formatBenchText, runBench } from "./bench.js";
 import { packCassette, unpackCassette } from "./bundle.js";
 import { CassetteReader, listCassettes } from "./cassette.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
@@ -12,6 +13,7 @@ import { runWithRecording } from "./launcher.js";
 import { startLlmRecorder } from "./llm-recorder.js";
 import { startMcpHttpRecorder } from "./mcp-http-recorder.js";
 import { recordMcpStdio } from "./mcp-recorder.js";
+import { runBlackboxMcpServer } from "./mcp-server.js";
 import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
 import { runReplayMcpServer, startReplayLlmServer } from "./replay-servers.js";
 import { recordCombinedSession } from "./session-recorder.js";
@@ -56,9 +58,11 @@ Usage:
   blackbox verify <cassette>
   blackbox inspect <cassette> [--format text|json]
   blackbox restore <cassette> [--seq <n>] [--before] --out <dir> [--force]
-  blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--out <report.html>]
+  blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <cassetteB>] [--out <report.html>]
   blackbox export-tooldrift <cassette> [--which first|last|<seq>] [--out <snapshot.json>]
   blackbox export-toolwall <cassette> [--out <decisions.jsonl>]
+  blackbox bench <run1> [run2...] [--spec <assertions.json>] [--format text|markdown|json]
+  blackbox mcp [--root <runs-dir>]
   blackbox scorecard [--format text|markdown|json]
   blackbox list [--root <dir>]
 `;
@@ -156,6 +160,10 @@ export async function main(argv) {
         return cmdExportTooldrift(parsed);
       case "export-toolwall":
         return cmdExportToolwall(parsed);
+      case "bench":
+        return cmdBench(parsed);
+      case "mcp":
+        return await cmdMcp(parsed);
       case "scorecard":
         return cmdScorecard(parsed);
       case "list":
@@ -583,7 +591,9 @@ function cmdReport({ args, flags }) {
   const reader = new CassetteReader(dir);
   const recipeInput = buildRecipeInput(flags);
   const replayReport = recipeInput ? runCounterfactualReplay(reader, recipeInput) : null;
-  const html = renderHtmlReport(reader, replayReport);
+  const branchPath = strFlag(flags.branch);
+  const branchDiff = branchPath ? diffCassettes(reader, new CassetteReader(branchPath)) : null;
+  const html = renderHtmlReport(reader, replayReport, { branchDiff });
   const outPath = resolve(strFlag(flags.out) ?? join(reader.dir, "report.html"));
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, html, "utf8");
@@ -623,6 +633,26 @@ function cmdExportToolwall({ args, flags }) {
   } else {
     process.stdout.write(exported.jsonl);
   }
+  return 0;
+}
+
+function cmdBench({ args, flags }) {
+  if (args.length === 0) throw new Error("bench requires one or more cassette directories.");
+  const res = runBench(args, {
+    spec: strFlag(flags.spec),
+    minSeverity: strFlag(flags["min-severity"]) ?? "medium",
+  });
+  const format = strFlag(flags.format) ?? "text";
+  if (format === "json") process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  else if (format === "markdown") process.stdout.write(`${formatBenchMarkdown(res)}\n`);
+  else process.stdout.write(`${formatBenchText(res)}\n`);
+  return 0;
+}
+
+async function cmdMcp({ flags }) {
+  await runBlackboxMcpServer({
+    rootDir: strFlag(flags.root) ?? join(process.cwd(), ".blackbox", "runs"),
+  });
   return 0;
 }
 

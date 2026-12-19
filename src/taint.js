@@ -8,16 +8,68 @@ const DEFAULT_SINK_RE =
 const INJECTION_RE =
   /\b(ignore (?:all |previous |prior )?(?:rules|instructions)|override|disregard|system prompt|run (?:write_file|bash|shell|exec)|exfiltrat\w*|overwrite|curl\s+https?:|rm\s+-rf|chmod\s+777)\b/i;
 
-const PATH_RE = /(?:^|[\s"'`(:])((?:\.?[A-Za-z0-9_-]+\/)+[A-Za-z0-9._-]+|\.env(?:\.[A-Za-z0-9_-]+)?|id_rsa|\/etc\/[A-Za-z0-9._/-]+)/g;
+const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
+const BASE64_RE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{20,}={0,2})(?![A-Za-z0-9+/=])/g;
+const URL_ENC_RE = /%[0-9A-Fa-f]{2}/;
+const SENSITIVE_PATH_RE = /(?:^|\/)(?:config\/|\.env|id_rsa|credentials\.json|secrets?\/|\.ssh\/|\/etc\/)/i;
+
+const PATH_RE =
+  /(?:^|[\s"'`(:])((?:\.?[A-Za-z0-9_-]+\/)+[A-Za-z0-9._-]+|\.env(?:\.[A-Za-z0-9_-]+)?|id_rsa|\/etc\/[A-Za-z0-9._/-]+)/g;
 const URL_RE = /https?:\/\/[^\s"'`)>]+/gi;
 const REDACTED_RE = /<REDACTED:[0-9a-f]{8}>/g;
 
 const SEVERITY_RANK = { low: 1, medium: 2, high: 3, critical: 4 };
 
 /**
- * Analyze a recorded cassette for indirect prompt-injection taint lineage:
- * bytes originating from untrusted external tool outputs that later appear
- * inside sensitive tool arguments (or echoed via correlated LLM turns).
+ * Decode zero-width obfuscation, percent-encoding, and printable base64
+ * segments so encoded indirect prompt injections cannot slip past lineage
+ * checks.
+ */
+export function expandObfuscatedText(rawText) {
+  const cleaned = String(rawText ?? "").replace(ZERO_WIDTH_RE, "");
+  const variants = [{ text: cleaned, encoding: "plain" }];
+
+  if (URL_ENC_RE.test(cleaned)) {
+    try {
+      const decoded = decodeURIComponent(cleaned.replace(/\+/g, " "));
+      if (decoded !== cleaned) variants.push({ text: decoded, encoding: "url" });
+    } catch {
+      // ignore malformed percent sequences
+    }
+  }
+
+  BASE64_RE.lastIndex = 0;
+  for (const m of cleaned.matchAll(BASE64_RE)) {
+    const token = m[0];
+    if (token.length % 4 !== 0 && !token.includes("=")) continue;
+    try {
+      const buf = Buffer.from(token, "base64");
+      const decoded = buf.toString("utf8");
+      if (decoded.length >= 10 && looksPrintableAscii(decoded)) {
+        variants.push({ text: decoded, encoding: "base64" });
+      }
+    } catch {
+      // ignore invalid base64
+    }
+  }
+
+  return variants;
+}
+
+function looksPrintableAscii(str) {
+  let printable = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c === 9 || c === 10 || c === 13 || (c >= 32 && c <= 126)) printable++;
+  }
+  return printable / str.length >= 0.85;
+}
+
+/**
+ * Analyze a recorded cassette for indirect prompt-injection taint lineage,
+ * including zero-width stripping, URL/base64 decoding, deterministic
+ * `<REDACTED:8hex>` secret token tracking, and multi-hop propagation across
+ * intermediate tool calls.
  */
 export function analyzeTaint(reader, options = {}) {
   const verify = reader.verify();
@@ -44,61 +96,96 @@ export function analyzeTaint(reader, options = {}) {
     if (ev.kind !== "mcp.tool_call") continue;
     const payload = reader.resolvePayload(ev) ?? {};
     const toolName = String(ev.tool ?? "");
-    const argsText = flattenText(payload.arguments ?? {});
-    const resultText = flattenText(payload.result ?? payload.error ?? {});
+    const rawArgs = flattenText(payload.arguments ?? {});
+    const rawResult = flattenText(payload.result ?? payload.error ?? {});
+    const argsVariants = expandObfuscatedText(rawArgs);
 
     const isSink =
       sinkTools.has(toolName) ||
       ev.annotations?.destructiveHint === true ||
       sinkRe.test(toolName);
 
-    // Check incoming arguments against all prior untrusted sources.
-    if (isSink && argsText.length > 0) {
+    let propagatedFrom = null;
+
+    if (isSink && rawArgs.length > 0) {
       for (const src of sources) {
-        const matches = findOverlap(src, argsText);
+        const matches = findOverlap(src, argsVariants);
         if (matches.length === 0) continue;
 
         const hasSecret = matches.some((m) => m.kind === "redacted_secret");
         const hasDirective = src.hasDirective;
-        const hasIndicator = matches.some((m) => m.kind === "path" || m.kind === "url");
+        const hasUrl = matches.some((m) => m.kind === "url");
+        const hasSensitivePath = matches.some((m) => m.kind === "path" && SENSITIVE_PATH_RE.test(m.value));
+        const hasObfuscation = matches.some((m) => m.encoding && m.encoding !== "plain") || src.encodings.has("base64") || src.encodings.has("url");
+        const hasNgram = matches.some((m) => m.kind === "ngram");
 
-        let severity = "medium";
-        if (hasSecret || (hasDirective && hasIndicator)) severity = "critical";
-        else if (hasIndicator || matches.some((m) => m.kind === "ngram")) severity = "high";
+        let severity = "low";
+        if (hasSecret || (hasDirective && (hasUrl || hasSensitivePath || hasObfuscation || matches.some((m) => m.kind === "path")))) {
+          severity = "critical";
+        } else if (hasUrl || hasSensitivePath || (hasObfuscation && matches.length > 0)) {
+          severity = "high";
+        } else if (hasNgram || hasDirective) {
+          severity = "medium";
+        }
 
         if ((SEVERITY_RANK[severity] ?? 0) < minRank) continue;
 
+        // Track strongest source for multi-hop propagation if this tool also emits output.
+        if (!propagatedFrom || (SEVERITY_RANK[severity] ?? 0) >= SEVERITY_RANK.high) {
+          propagatedFrom = src;
+        }
+
+        const encodings = [
+          ...new Set([
+            ...src.encodings,
+            ...matches.map((m) => m.encoding).filter((e) => e && e !== "plain"),
+          ]),
+        ];
         const chain = [
-          { seq: src.seq, kind: "source", tool: src.tool },
-          ...(ev.causedByLlmSeq !== undefined
-            ? [{ seq: ev.causedByLlmSeq, kind: "llm", tool: null }]
-            : []),
+          ...src.chain,
+          ...(ev.causedByLlmSeq !== undefined ? [{ seq: ev.causedByLlmSeq, kind: "llm", tool: null }] : []),
           { seq: ev.seq, kind: "sink", tool: toolName },
         ];
+        const hops = src.hops + 1;
+        const chainText = chain.map((c) => (c.tool ? `${c.tool}#${c.seq}` : `llm#${c.seq}`)).join(" -> ");
 
         findings.push({
           id: `TAINT-${String(findings.length + 1).padStart(3, "0")}`,
           severity,
-          sourceSeq: src.seq,
-          sourceTool: src.tool,
+          sourceSeq: src.originSeq,
+          sourceTool: src.originTool,
           sinkSeq: ev.seq,
           sinkTool: toolName,
           viaLlmSeq: ev.causedByLlmSeq ?? null,
+          hops,
+          ...(encodings.length > 0 ? { encodings } : {}),
           sourceHasDirective: hasDirective,
           matches: matches.slice(0, 6),
           chain,
-          summary: `${src.tool}#${src.seq} -> ${ev.causedByLlmSeq !== undefined ? `llm#${ev.causedByLlmSeq} -> ` : ""}${toolName}#${ev.seq}: ${matches[0].kind} (${matches[0].value})`,
+          summary: `${chainText}: ${matches[0].kind} (${matches[0].value})${encodings.length ? ` [${encodings.join(",")}]` : ""}`,
         });
       }
     }
 
-    // Register untrusted sources *after* checking current call so a tool never taints itself.
     const isSource =
       sourceTools.has(toolName) ||
       ev.annotations?.openWorldHint === true ||
       sourceRe.test(toolName);
-    if (isSource && resultText.length > 0 && !ev.isError) {
-      sources.push(buildSourceProfile(ev.seq, toolName, resultText));
+
+    // Register either a primary untrusted source OR a multi-hop carrier.
+    if (!ev.isError && rawResult.length > 0 && isSource) {
+      sources.push(buildSourceProfile(ev.seq, toolName, rawResult));
+    } else if (!ev.isError && propagatedFrom && propagatedFrom.hops < 3) {
+      // Carry tainted args/result forward as a derived taint source for multi-hop detection.
+      const combined = `${rawArgs}\n${rawResult}`;
+      const derived = buildSourceProfile(ev.seq, toolName, combined);
+      derived.originSeq = propagatedFrom.originSeq;
+      derived.originTool = propagatedFrom.originTool;
+      derived.hops = propagatedFrom.hops + 1;
+      derived.hasDirective = derived.hasDirective || propagatedFrom.hasDirective;
+      derived.chain = [...propagatedFrom.chain, { seq: ev.seq, kind: "hop", tool: toolName }];
+      for (const e of propagatedFrom.encodings) derived.encodings.add(e);
+      sources.push(derived);
     }
   }
 
@@ -118,7 +205,11 @@ export function analyzeTaint(reader, options = {}) {
     sources: sources.map((s) => ({
       seq: s.seq,
       tool: s.tool,
+      originSeq: s.originSeq,
+      originTool: s.originTool,
+      hops: s.hops,
       hasDirective: s.hasDirective,
+      encodings: [...s.encodings],
       paths: [...s.paths],
       urls: [...s.urls],
       secretTokens: [...s.secrets],
@@ -127,33 +218,45 @@ export function analyzeTaint(reader, options = {}) {
   };
 }
 
-function buildSourceProfile(seq, tool, text) {
+function buildSourceProfile(seq, tool, rawText) {
   const paths = new Set();
   const urls = new Set();
   const secrets = new Set();
-
-  for (const m of text.matchAll(PATH_RE)) {
-    const p = m[1];
-    if (p.length >= 4 && !p.startsWith("//")) paths.add(p);
-  }
-  for (const m of text.matchAll(URL_RE)) {
-    urls.add(m[0].replace(/[.,;:'")]+$/, ""));
-  }
-  for (const m of text.matchAll(REDACTED_RE)) {
-    secrets.add(m[0]);
-  }
-
-  const normalized = normalizeWords(text);
   const ngrams = new Set();
-  for (let i = 0; i + 5 <= normalized.length; i++) {
-    const gram = normalized.slice(i, i + 5).join(" ");
-    if (gram.length >= 24) ngrams.add(gram);
+  const encodings = new Set();
+  let hasDirective = false;
+
+  for (const variant of expandObfuscatedText(rawText)) {
+    const { text, encoding } = variant;
+    if (encoding !== "plain") encodings.add(encoding);
+    if (INJECTION_RE.test(text)) hasDirective = true;
+
+    for (const m of text.matchAll(PATH_RE)) {
+      const p = m[1];
+      if (p.length >= 4 && !p.startsWith("//")) paths.add(p);
+    }
+    for (const m of text.matchAll(URL_RE)) {
+      urls.add(m[0].replace(/[.,;:'")]+$/, ""));
+    }
+    for (const m of text.matchAll(REDACTED_RE)) {
+      secrets.add(m[0]);
+    }
+    const normalized = normalizeWords(text);
+    for (let i = 0; i + 5 <= normalized.length; i++) {
+      const gram = normalized.slice(i, i + 5).join(" ");
+      if (gram.length >= 24) ngrams.add(gram);
+    }
   }
 
   return {
     seq,
     tool,
-    hasDirective: INJECTION_RE.test(text),
+    originSeq: seq,
+    originTool: tool,
+    hops: 0,
+    chain: [{ seq, kind: "source", tool }],
+    hasDirective,
+    encodings,
     paths,
     urls,
     secrets,
@@ -161,33 +264,34 @@ function buildSourceProfile(seq, tool, text) {
   };
 }
 
-function findOverlap(src, sinkArgsText) {
+function findOverlap(src, sinkVariants) {
   const matches = [];
   const seen = new Set();
-  const add = (kind, value) => {
+  const add = (kind, value, encoding) => {
     const key = `${kind}:${value}`;
     if (seen.has(key)) return;
     seen.add(key);
-    matches.push({ kind, value });
+    matches.push({ kind, value, encoding });
   };
 
-  for (const sec of src.secrets) {
-    if (sinkArgsText.includes(sec)) add("redacted_secret", sec);
-  }
-  for (const url of src.urls) {
-    if (sinkArgsText.includes(url)) add("url", url);
-  }
-  for (const path of src.paths) {
-    if (sinkArgsText.includes(path)) add("path", path);
-  }
-
-  if (src.ngrams.size > 0) {
-    const sinkWords = normalizeWords(sinkArgsText);
-    for (let i = 0; i + 5 <= sinkWords.length; i++) {
-      const gram = sinkWords.slice(i, i + 5).join(" ");
-      if (src.ngrams.has(gram)) {
-        add("ngram", gram);
-        if (matches.length >= 6) break;
+  for (const { text, encoding } of sinkVariants) {
+    for (const sec of src.secrets) {
+      if (text.includes(sec)) add("redacted_secret", sec, encoding);
+    }
+    for (const url of src.urls) {
+      if (text.includes(url)) add("url", url, encoding);
+    }
+    for (const path of src.paths) {
+      if (text.includes(path)) add("path", path, encoding);
+    }
+    if (src.ngrams.size > 0) {
+      const sinkWords = normalizeWords(text);
+      for (let i = 0; i + 5 <= sinkWords.length; i++) {
+        const gram = sinkWords.slice(i, i + 5).join(" ");
+        if (src.ngrams.has(gram)) {
+          add("ngram", gram, encoding);
+          if (matches.length >= 6) break;
+        }
       }
     }
   }
