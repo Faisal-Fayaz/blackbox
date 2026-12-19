@@ -2,9 +2,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { CassetteReader, listCassettes } from "./cassette.js";
+import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
 import { importToolwallLog, recordHookEvent } from "./hook-recorder.js";
 import { exportTooldriftSnapshot, exportToolwallLog } from "./interop.js";
+import { runWithRecording } from "./launcher.js";
 import { startLlmRecorder } from "./llm-recorder.js";
+import { startMcpHttpRecorder } from "./mcp-http-recorder.js";
 import { recordMcpStdio } from "./mcp-recorder.js";
 import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
 import { runReplayMcpServer, startReplayLlmServer } from "./replay-servers.js";
@@ -22,10 +25,14 @@ import {
 const HELP = `blackbox — Flight recorder & counterfactual replay harness for AI agents
 
 Usage:
+  blackbox run [--llm-target <url>] [--openai-target <url>] [--anthropic-target <url>] [--workspace <dir>] [--snapshot auto|none] [--out <dir>] [--label <text>] [--no-redact] -- <agent-cmd> [args...]
   blackbox record --llm-target <url> [--llm-port <n>] [--llm-url-file <path>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact] -- <mcp-cmd> [args...]
   blackbox record-mcp [--out <dir>] [--workspace <dir>] [--snapshot auto|always|none] [--label <text>] [--no-redact] -- <cmd> [args...]
+  blackbox record-mcp-http --target <url> [--port <n>] [--host <addr>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact]
   blackbox record-llm --target <url> [--port <n>] [--host <addr>] [--out <dir>] [--label <text>] [--no-redact]
   blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact]    (reads hook JSON on stdin)
+  blackbox wrap-config <mcp.json> [--out <file> | --in-place] [--workspace <dir>] [--out-root <dir>] [--only <a,b>] [--unwrap]
+  blackbox install-hooks --agent <claude-code|cursor|codex> [--out <file>] [--session <id>]
   blackbox import --toolwall <log.jsonl> [--out <dir>] [--label <text>] [--no-redact]
 
   blackbox replay --cassette <dir> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--format text|markdown|json] [--fail-on-divergence]
@@ -82,14 +89,22 @@ export async function main(argv) {
 
   try {
     switch (parsed.command) {
+      case "run":
+        return await cmdRun(parsed);
       case "record":
         return await cmdRecord(parsed);
       case "record-mcp":
         return await cmdRecordMcp(parsed);
+      case "record-mcp-http":
+        return await cmdRecordMcpHttp(parsed);
       case "record-llm":
         return await cmdRecordLlm(parsed);
       case "record-hook":
         return await cmdRecordHook(parsed);
+      case "wrap-config":
+        return cmdWrapConfig(parsed);
+      case "install-hooks":
+        return cmdInstallHooks(parsed);
       case "import":
         return cmdImport(parsed);
       case "verify":
@@ -120,6 +135,84 @@ export async function main(argv) {
     process.stderr.write(`[blackbox] error: ${err.message}\n`);
     return 1;
   }
+}
+
+async function cmdRun({ flags, rest }) {
+  if (rest.length === 0) throw new Error("run requires a command after `--`.");
+  const result = await runWithRecording({
+    command: rest[0],
+    args: rest.slice(1),
+    llmTarget: strFlag(flags["llm-target"]),
+    openaiTarget: strFlag(flags["openai-target"]),
+    anthropicTarget: strFlag(flags["anthropic-target"]),
+    outDir: strFlag(flags.out),
+    workspace: strFlag(flags.workspace) ?? process.cwd(),
+    snapshotMode: strFlag(flags.snapshot) ?? "auto",
+    label: strFlag(flags.label),
+    redact: !flags["no-redact"],
+  });
+  process.stderr.write(
+    `[blackbox] saved cassette: ${result.dir} (${result.manifest.eventCount} events, root ${result.manifest.rootHash.slice(0, 12)})\n`,
+  );
+  return result.exitCode;
+}
+
+async function cmdRecordMcpHttp({ flags }) {
+  const target = strFlag(flags.target);
+  if (!target) throw new Error("record-mcp-http requires --target <url>.");
+  const proxy = await startMcpHttpRecorder({
+    target,
+    port: flags.port !== undefined ? Number(flags.port) : 0,
+    host: strFlag(flags.host) ?? "127.0.0.1",
+    outDir: strFlag(flags.out),
+    workspace: strFlag(flags.workspace),
+    snapshotMode: strFlag(flags.snapshot) ?? "auto",
+    label: strFlag(flags.label),
+    redact: !flags["no-redact"],
+  });
+  process.stdout.write(`${proxy.url}\n`);
+  await waitForSignal();
+  const manifest = await proxy.close();
+  process.stderr.write(
+    `[blackbox] saved MCP HTTP cassette: ${proxy.dir} (${manifest.eventCount} events, root ${manifest.rootHash.slice(0, 12)})\n`,
+  );
+  return 0;
+}
+
+function cmdWrapConfig({ args, flags }) {
+  const configPath = args[0];
+  if (!configPath) throw new Error("wrap-config requires <mcp.json>.");
+  const full = resolve(configPath);
+  const original = JSON.parse(readFileSync(full, "utf8"));
+  const result = wrapMcpConfig(original, {
+    outRoot: strFlag(flags["out-root"]) ?? ".blackbox/runs",
+    workspace: strFlag(flags.workspace),
+    only: strFlag(flags.only),
+    unwrap: Boolean(flags.unwrap),
+  });
+  const json = `${JSON.stringify(result.config, null, 2)}\n`;
+  if (flags["in-place"]) {
+    writeFileSync(full, json, "utf8");
+    process.stderr.write(`[blackbox] updated ${full} (${result.changes.length} server(s) checked)\n`);
+  } else if (flags.out) {
+    const outPath = resolve(strFlag(flags.out));
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, json, "utf8");
+    process.stderr.write(`[blackbox] wrote ${outPath} (${result.changes.length} server(s) checked)\n`);
+  } else {
+    process.stdout.write(json);
+  }
+  return 0;
+}
+
+function cmdInstallHooks({ flags }) {
+  const agent = strFlag(flags.agent) ?? "claude-code";
+  const snippet = generateHookConfig(agent, {
+    outDir: strFlag(flags.out),
+    session: strFlag(flags.session),
+  });
+  process.stdout.write(`${JSON.stringify(snippet, null, 2)}\n`);
+  return 0;
 }
 
 async function cmdRecord({ flags, rest }) {
