@@ -2,6 +2,12 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.4.0 — 2026-12-19
+
+- Simplified CLI around 7 everyday commands (`rec`, `ls`, `show`, `check`, `replay`, `open`, `setup`) and a concise 1-screen `blackbox --help` (all 30+ power commands remain available and documented under `blackbox help all`).
+- Added smart run resolution (`src/resolve-run.js`): `[run]` defaults to `last` and accepts `ls` indices (`1`, `2`), run ID prefixes, or directory paths across all commands.
+- Added auto-detection of policy vs intervention recipe vs assertion JSON files when passed positionally to `replay`, `check`, and `open`.
+
 ## 0.3.1 — 2026-12-19
 
 - Honored explicit `annotations.openWorldHint: false` in `src/taint.js` (surfaced while dogfooding `cartograph`).

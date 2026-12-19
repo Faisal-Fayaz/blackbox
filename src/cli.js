@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { evaluateAssertions, formatAssertionsText, shrinkCassette } from "./assert-shrink.js";
@@ -18,6 +19,7 @@ import { recordMcpStdio } from "./mcp-recorder.js";
 import { runBlackboxMcpServer } from "./mcp-server.js";
 import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
 import { runReplayMcpServer, startReplayLlmServer } from "./replay-servers.js";
+import { classifyJsonFile, defaultRunsRoot, resolveRunRef } from "./resolve-run.js";
 import { recordCombinedSession } from "./session-recorder.js";
 import {
   formatDiffMarkdown,
@@ -32,37 +34,49 @@ import { analyzeTaint, formatTaintMarkdown, formatTaintText } from "./taint.js";
 import { formatScorecardMarkdown, formatScorecardText, runScorecard } from "./scorecard.js";
 import { restoreWorkspaceSnapshot } from "./workspace.js";
 
-const HELP = `blackbox — Flight recorder & counterfactual replay harness for AI agents
+const HELP = `blackbox — Record, inspect, check, and replay AI agent runs
 
-Usage:
+Everyday commands:
+  blackbox rec -- <cmd> [args...]        Record an MCP server (auto-saves run)
+  blackbox rec --llm <url> -- <cmd>      Record an agent with LLM proxy injected
+  blackbox ls                            List recorded runs (numbered)
+  blackbox show [run]                    Timeline + integrity + taint (default: last)
+  blackbox check [run] [policy.json]     Pass/fail gate (integrity + taint + optional policy)
+  blackbox replay [run] [file.json]      Replay with a policy or intervention recipe
+  blackbox open [run] [file.json]        Generate HTML report (add --launch to open browser)
+  blackbox setup                         Check environment and show MCP/hook setup
+
+Tip: [run] defaults to \`last\`, or takes a number from \`ls\`, a run ID prefix, or a path.
+Run \`blackbox help all\` for fork, diff, shrink, pack, bench, mcp, export, and more.
+`;
+
+const HELP_ALL = `${HELP}
+Advanced commands:
   blackbox run [--llm-target <url>] [--openai-target <url>] [--anthropic-target <url>] [--workspace <dir>] [--snapshot auto|none] [--out <dir>] [--label <text>] [--no-redact] -- <agent-cmd> [args...]
   blackbox record --llm-target <url> [--llm-port <n>] [--llm-url-file <path>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact] -- <mcp-cmd> [args...]
   blackbox record-mcp [--out <dir>] [--workspace <dir>] [--snapshot auto|always|none] [--label <text>] [--no-redact] -- <cmd> [args...]
   blackbox record-mcp-http --target <url> [--port <n>] [--host <addr>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact]
   blackbox record-llm --target <url> [--port <n>] [--host <addr>] [--out <dir>] [--label <text>] [--no-redact]
-  blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact]    (reads hook JSON on stdin)
+  blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact]
   blackbox wrap-config <mcp.json> [--out <file> | --in-place] [--workspace <dir>] [--out-root <dir>] [--only <a,b>] [--unwrap]
   blackbox install-hooks --agent <claude-code|cursor|codex> [--out <file>] [--session <id>]
   blackbox import --toolwall <log.jsonl> [--out <dir>] [--label <text>] [--no-redact]
-
-  blackbox replay --cassette <dir> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--format text|markdown|json] [--fail-on-divergence]
-  blackbox fork --cassette <dir> --at <seq> [--intervene <recipe.json>] [--out <dir>] [--sandbox <dir>] [--llm-target <url>] [--label <text>] [-- <live-mcp-cmd> [args...]]
+  blackbox fork [run] --at <seq> [--intervene <recipe.json>] [--out <dir>] [--sandbox <dir>] [--llm-target <url>] [-- <live-mcp-cmd> [args...]]
   blackbox branches [--root <dir>] [--format text|json]
-  blackbox replay-mcp --cassette <dir> [--mode strict|fuzzy] [--intervene <recipe.json>]
-  blackbox replay-llm --cassette <dir> [--port <n>] [--host <addr>] [--mode fifo|strict]
-
+  blackbox replay-mcp [run] [--mode strict|fuzzy] [--intervene <recipe.json>]
+  blackbox replay-llm [run] [--port <n>] [--host <addr>] [--mode fifo|strict]
   blackbox diff <runA> <runB> [--format text|markdown|json] [--fail-on-diff]
-  blackbox taint <cassette> [--format text|markdown|json] [--min-severity medium|high|critical] [--fail-on-taint]
-  blackbox assert <cassette> --spec <assertions.json> [--format text|json]
-  blackbox shrink <cassette> [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--out <dir>]
-  blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies]
+  blackbox taint [run] [--format text|markdown|json] [--min-severity medium|high|critical] [--fail-on-taint]
+  blackbox assert [run] --spec <assertions.json> [--format text|json]
+  blackbox shrink [run] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--out <dir>]
+  blackbox pack [run] --out <bundle.bbx.gz> [--scrub-bodies]
   blackbox unpack <bundle.bbx.gz> --out <dir> [--force]
-  blackbox verify <cassette>
-  blackbox inspect <cassette> [--format text|json]
-  blackbox restore <cassette> [--seq <n>] [--before] --out <dir> [--force]
-  blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <cassetteB>] [--out <report.html>]
-  blackbox export-tooldrift <cassette> [--which first|last|<seq>] [--out <snapshot.json>]
-  blackbox export-toolwall <cassette> [--out <decisions.jsonl>]
+  blackbox verify [run]
+  blackbox inspect [run] [--format text|json]
+  blackbox restore [run] [--seq <n>] [--before] --out <dir> [--force]
+  blackbox report [run] [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <runB>] [--out <report.html>]
+  blackbox export-tooldrift [run] [--which first|last|<seq>] [--out <snapshot.json>]
+  blackbox export-toolwall [run] [--out <decisions.jsonl>]
   blackbox bench <run1> [run2...] [--spec <assertions.json>] [--format text|markdown|json]
   blackbox mcp [--root <runs-dir>]
   blackbox scorecard [--format text|markdown|json]
@@ -106,12 +120,26 @@ export function parseArgs(argv) {
 export async function main(argv) {
   const parsed = parseArgs(argv);
   if (!parsed.command || parsed.flags.help || parsed.command === "help") {
-    process.stdout.write(HELP);
-    return parsed.command ? 0 : 1;
+    const showAll = parsed.args[0] === "all" || Boolean(parsed.flags.all);
+    process.stdout.write(showAll ? HELP_ALL : HELP);
+    return parsed.command || parsed.flags.help ? 0 : 1;
   }
 
   try {
     switch (parsed.command) {
+      case "rec":
+        return await cmdRec(parsed);
+      case "ls":
+      case "list":
+        return cmdList(parsed);
+      case "show":
+        return cmdShow(parsed);
+      case "check":
+        return cmdCheck(parsed);
+      case "open":
+        return cmdOpen(parsed);
+      case "setup":
+        return cmdSetup(parsed);
       case "run":
         return await cmdRun(parsed);
       case "record":
@@ -174,8 +202,6 @@ export async function main(argv) {
         return cmdDoctor(parsed);
       case "completions":
         return cmdCompletions(parsed);
-      case "list":
-        return cmdList(parsed);
       default:
         process.stderr.write(`Unknown command: ${parsed.command}\n\n${HELP}`);
         return 1;
@@ -359,19 +385,133 @@ function cmdImport({ flags }) {
   return 0;
 }
 
-function cmdVerify({ args }) {
-  const dir = args[0];
-  if (!dir) throw new Error("verify requires <cassette>.");
-  const reader = new CassetteReader(dir);
+function openRun(ref, flags = {}) {
+  return new CassetteReader(resolveRunRef(ref, strFlag(flags.root)));
+}
+
+async function cmdRec({ flags, rest }) {
+  const httpUrl = strFlag(flags.http);
+  const llmUrl = strFlag(flags.llm) ?? strFlag(flags["llm-target"]);
+  const ws = strFlag(flags.ws) ?? strFlag(flags.workspace);
+
+  if (httpUrl) {
+    return cmdRecordMcpHttp({
+      flags: { ...flags, target: httpUrl, ...(ws ? { workspace: ws } : {}) },
+    });
+  }
+  if (llmUrl && rest.length === 0) {
+    return cmdRecordLlm({ flags: { ...flags, target: llmUrl } });
+  }
+  if (llmUrl && rest.length > 0) {
+    return cmdRun({
+      flags: { ...flags, "llm-target": llmUrl, ...(ws ? { workspace: ws } : {}) },
+      rest,
+    });
+  }
+  if (rest.length === 0) {
+    throw new Error(
+      "Usage: blackbox rec -- <mcp-cmd> [args...]  (or --http <url>, or --llm <url> [-- <agent-cmd>])",
+    );
+  }
+  return cmdRecordMcp({ flags: { ...flags, ...(ws ? { workspace: ws } : {}) }, rest });
+}
+
+function cmdShow({ args, flags }) {
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  if (flags.html) {
+    return cmdOpen({ args, flags });
+  }
+  const verify = reader.verify();
+  if ((strFlag(flags.format) ?? "text") === "json") {
+    const taint = verify.ok ? analyzeTaint(reader) : null;
+    process.stdout.write(
+      `${JSON.stringify({ manifest: reader.manifest, verify, taint, events: reader.readEvents() }, null, 2)}\n`,
+    );
+    return verify.ok ? 0 : 2;
+  }
+  process.stdout.write(`${formatInspectText(reader)}\n\n`);
+  process.stdout.write(`Integrity: ${verify.ok ? "VERIFIED" : `TAMPERED (${verify.errors.join("; ")})`}\n`);
+  if (verify.ok) {
+    const taint = analyzeTaint(reader);
+    process.stdout.write(
+      `Taint:     ${taint.tainted ? `TAINTED (${taint.findingCount} finding(s))` : "CLEAN"}\n`,
+    );
+    for (const f of taint.findings.slice(0, 5)) {
+      process.stdout.write(`  [${f.severity.toUpperCase()}] ${f.summary}\n`);
+    }
+  }
+  return verify.ok ? 0 : 2;
+}
+
+function cmdCheck({ args, flags }) {
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const specFile = args[1] ?? strFlag(flags.spec) ?? strFlag(flags.policy);
+  const spec = { verifyIntegrity: true, noTaint: true };
+  if (specFile) {
+    const classified = classifyJsonFile(specFile);
+    if (classified.kind === "policy") {
+      spec.policyPath = classified.path;
+    } else if (classified.kind === "assertions") {
+      Object.assign(spec, classified.data);
+    } else {
+      const report = runCounterfactualReplay(reader, classified.path);
+      process.stdout.write(`${formatReplayText(report)}\n`);
+      if (!report.ok) return 2;
+      return report.diverged ? 3 : 0;
+    }
+  }
+  if (strFlag(flags["policy-cmd"])) spec.policyCmd = strFlag(flags["policy-cmd"]);
+  const res = evaluateAssertions(reader, spec);
+  if ((strFlag(flags.format) ?? "text") === "json") {
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else {
+    process.stdout.write(`${formatAssertionsText(res)}\n`);
+  }
+  return res.ok ? 0 : 5;
+}
+
+function cmdOpen({ args, flags }) {
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const recipeInput = buildRecipeInput(flags, args[1]);
+  const replayReport = recipeInput ? runCounterfactualReplay(reader, recipeInput) : null;
+  const html = renderHtmlReport(reader, replayReport);
+  const outPath = resolve(strFlag(flags.out) ?? join(reader.dir, "report.html"));
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, html, "utf8");
+  process.stdout.write(`${outPath}\n`);
+  if (flags.launch) {
+    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+    const openArgs = process.platform === "win32" ? ["/c", "start", "", outPath] : [outPath];
+    spawnSync(opener, openArgs, { stdio: "ignore" });
+  }
+  return 0;
+}
+
+function cmdSetup({ flags }) {
+  const doc = runDoctor({ rootDir: strFlag(flags.root) });
+  process.stdout.write(`${formatDoctorText(doc)}\n\n`);
+  const candidates = [".mcp.json", ".cursor/mcp.json", "mcp.json"].filter((p) => existsSync(resolve(p)));
+  if (candidates.length > 0) {
+    process.stdout.write("Detected MCP config(s):\n");
+    for (const c of candidates) {
+      process.stdout.write(`  blackbox wrap-config ${c} --in-place\n`);
+    }
+  } else {
+    process.stdout.write("Wrap any MCP config:\n  blackbox wrap-config .mcp.json --in-place\n");
+  }
+  process.stdout.write("\nAgent hook snippets:\n  blackbox install-hooks --agent claude-code\n  blackbox install-hooks --agent cursor\n  blackbox install-hooks --agent codex\n");
+  return doc.ok ? 0 : 1;
+}
+
+function cmdVerify({ args, flags }) {
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const result = reader.verify();
   process.stdout.write(`${formatVerifyText(reader.dir, result)}\n`);
   return result.ok ? 0 : 2;
 }
 
 function cmdInspect({ args, flags }) {
-  const dir = args[0];
-  if (!dir) throw new Error("inspect requires <cassette>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const format = strFlag(flags.format) ?? "text";
   if (format === "json") {
     process.stdout.write(
@@ -383,7 +523,7 @@ function cmdInspect({ args, flags }) {
   return 0;
 }
 
-function buildRecipeInput(flags) {
+function buildRecipeInput(flags, positionalFile = null) {
   const intervene = strFlag(flags.intervene);
   const policyPath = strFlag(flags.policy);
   const policyCmd = strFlag(flags["policy-cmd"]);
@@ -400,15 +540,23 @@ function buildRecipeInput(flags) {
       interventions: [{ type: "swap_policy", policyPath: resolve(policyPath) }],
     };
   }
+  if (positionalFile) {
+    const classified = classifyJsonFile(positionalFile);
+    if (classified.kind === "policy") {
+      return {
+        name: `policy:${positionalFile}`,
+        interventions: [{ type: "swap_policy", policyPath: classified.path }],
+      };
+    }
+    return classified.path;
+  }
   return null;
 }
 
 function cmdRestore({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("restore requires <cassette>.");
   const outDir = strFlag(flags.out);
   if (!outDir) throw new Error("restore requires --out <dir>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const seq = flags.seq !== undefined ? Number(flags.seq) : null;
   const res = restoreWorkspaceSnapshot(reader, {
     seq,
@@ -426,10 +574,11 @@ function cmdRestore({ args, flags }) {
 }
 
 function cmdReplay({ args, flags }) {
-  const dir = strFlag(flags.cassette) ?? args[0];
-  if (!dir) throw new Error("replay requires --cassette <dir>.");
-  const reader = new CassetteReader(dir);
-  const recipeInput = buildRecipeInput(flags);
+  const hasCassetteFlag = Boolean(strFlag(flags.cassette));
+  const runRef = strFlag(flags.cassette) ?? args[0];
+  const positionalSpec = hasCassetteFlag ? args[0] : args[1];
+  const reader = openRun(runRef, flags);
+  const recipeInput = buildRecipeInput(flags, positionalSpec);
   const report = runCounterfactualReplay(reader, recipeInput);
   const format = strFlag(flags.format) ?? "text";
 
@@ -443,8 +592,7 @@ function cmdReplay({ args, flags }) {
 }
 
 async function cmdFork({ args, flags, rest }) {
-  const parentDir = strFlag(flags.cassette) ?? args[0];
-  if (!parentDir) throw new Error("fork requires --cassette <dir>.");
+  const parentDir = resolveRunRef(strFlag(flags.cassette) ?? args[0], strFlag(flags.root));
   if (flags.at === undefined) throw new Error("fork requires --at <seq>.");
   const res = await forkReplaySession({
     parentDir,
@@ -479,9 +627,7 @@ function cmdBranches({ flags }) {
 }
 
 async function cmdReplayMcp({ args, flags }) {
-  const dir = strFlag(flags.cassette) ?? args[0];
-  if (!dir) throw new Error("replay-mcp requires --cassette <dir>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(strFlag(flags.cassette) ?? args[0], flags);
   await runReplayMcpServer(reader, {
     mode: strFlag(flags.mode) ?? "strict",
     intervene: strFlag(flags.intervene),
@@ -490,9 +636,7 @@ async function cmdReplayMcp({ args, flags }) {
 }
 
 async function cmdReplayLlm({ args, flags }) {
-  const dir = strFlag(flags.cassette) ?? args[0];
-  if (!dir) throw new Error("replay-llm requires --cassette <dir>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(strFlag(flags.cassette) ?? args[0], flags);
   const server = await startReplayLlmServer(reader, {
     port: flags.port !== undefined ? Number(flags.port) : 0,
     host: strFlag(flags.host) ?? "127.0.0.1",
@@ -507,8 +651,8 @@ async function cmdReplayLlm({ args, flags }) {
 function cmdDiff({ args, flags }) {
   const [dirA, dirB] = args;
   if (!dirA || !dirB) throw new Error("diff requires <runA> <runB>.");
-  const readerA = new CassetteReader(dirA);
-  const readerB = new CassetteReader(dirB);
+  const readerA = openRun(dirA, flags);
+  const readerB = openRun(dirB, flags);
   const diff = diffCassettes(readerA, readerB);
   const format = strFlag(flags.format) ?? "text";
 
@@ -522,9 +666,7 @@ function cmdDiff({ args, flags }) {
 }
 
 function cmdTaint({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("taint requires <cassette>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const report = analyzeTaint(reader, {
     minSeverity: strFlag(flags["min-severity"]) ?? "medium",
   });
@@ -539,11 +681,10 @@ function cmdTaint({ args, flags }) {
 }
 
 function cmdAssert({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("assert requires <cassette>.");
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const spec = strFlag(flags.spec);
   if (!spec) throw new Error("assert requires --spec <assertions.json>.");
-  const res = evaluateAssertions(new CassetteReader(dir), spec);
+  const res = evaluateAssertions(reader, spec);
   if ((strFlag(flags.format) ?? "text") === "json") {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else {
@@ -553,9 +694,8 @@ function cmdAssert({ args, flags }) {
 }
 
 function cmdShrink({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("shrink requires <cassette>.");
-  const res = shrinkCassette(new CassetteReader(dir), {
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const res = shrinkCassette(reader, {
     outDir: strFlag(flags.out),
     policyPath: strFlag(flags.policy),
     policyCmd: strFlag(flags["policy-cmd"]),
@@ -570,8 +710,7 @@ function cmdShrink({ args, flags }) {
 }
 
 function cmdPack({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("pack requires <cassette>.");
+  const dir = resolveRunRef(args[0] ?? strFlag(flags.cassette), strFlag(flags.root));
   const out = strFlag(flags.out);
   if (!out) throw new Error("pack requires --out <bundle.bbx.gz>.");
   const res = packCassette(dir, out, { scrubBodies: Boolean(flags["scrub-bodies"]) });
@@ -594,13 +733,11 @@ function cmdUnpack({ args, flags }) {
 }
 
 function cmdReport({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("report requires <cassette>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const recipeInput = buildRecipeInput(flags);
   const replayReport = recipeInput ? runCounterfactualReplay(reader, recipeInput) : null;
   const branchPath = strFlag(flags.branch);
-  const branchDiff = branchPath ? diffCassettes(reader, new CassetteReader(branchPath)) : null;
+  const branchDiff = branchPath ? diffCassettes(reader, openRun(branchPath, flags)) : null;
   const html = renderHtmlReport(reader, replayReport, { branchDiff });
   const outPath = resolve(strFlag(flags.out) ?? join(reader.dir, "report.html"));
   mkdirSync(dirname(outPath), { recursive: true });
@@ -610,9 +747,7 @@ function cmdReport({ args, flags }) {
 }
 
 function cmdExportTooldrift({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("export-tooldrift requires <cassette>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   let which = strFlag(flags.which) ?? "last";
   if (/^\d+$/.test(which)) which = Number(which);
   const snap = exportTooldriftSnapshot(reader, { which });
@@ -629,9 +764,7 @@ function cmdExportTooldrift({ args, flags }) {
 }
 
 function cmdExportToolwall({ args, flags }) {
-  const dir = args[0] ?? strFlag(flags.cassette);
-  if (!dir) throw new Error("export-toolwall requires <cassette>.");
-  const reader = new CassetteReader(dir);
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const exported = exportToolwallLog(reader);
   if (flags.out) {
     const outPath = resolve(strFlag(flags.out));
@@ -691,18 +824,19 @@ function cmdCompletions({ args }) {
 }
 
 function cmdList({ flags }) {
-  const root = strFlag(flags.root) ?? join(process.cwd(), ".blackbox", "runs");
+  const root = defaultRunsRoot(strFlag(flags.root));
   const runs = listCassettes(root);
   if (runs.length === 0) {
-    process.stdout.write(`No cassettes found in ${root}\n`);
+    process.stdout.write(`No runs yet in ${root}. Record one with: blackbox rec -- <mcp-cmd>\n`);
     return 0;
   }
-  for (const r of runs) {
+  runs.forEach((r, i) => {
     const m = r.manifest;
+    const tag = i === 0 ? "  (last)" : "";
     process.stdout.write(
-      `${m.runId}  [${m.mode}]  ${m.eventCount} events  root:${String(m.rootHash).slice(0, 12)}  ${m.startedAt}\n`,
+      `${String(i + 1).padStart(2)}  ${m.runId}  [${m.mode}]  ${m.eventCount} events  root:${String(m.rootHash).slice(0, 12)}${tag}\n`,
     );
-  }
+  });
   return 0;
 }
 

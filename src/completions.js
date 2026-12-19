@@ -1,4 +1,10 @@
 export const BLACKBOX_COMMANDS = [
+  "rec",
+  "ls",
+  "show",
+  "check",
+  "open",
+  "setup",
   "run",
   "record",
   "record-mcp",

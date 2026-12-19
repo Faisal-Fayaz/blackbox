@@ -18,12 +18,25 @@
 ## Install
 
 ```bash
-# Global CLI
 npm install -g blackbox-agent
 
 # Or run without installing
 npx --package=blackbox-agent blackbox --help
 ```
+
+## Simple 5-command workflow
+
+```bash
+blackbox rec -- node my-server.mjs     # 1. Record (also supports --http <url> or --llm <url> -- <agent>)
+blackbox ls                             # 2. List runs (numbered, newest = last)
+blackbox show                           # 3. Timeline + integrity + taint for latest run
+blackbox check                          # 4. Pass/fail gate (optional: blackbox check last policy.json)
+blackbox replay last my-policy.json     # 5. Replay with a policy OR intervention recipe (auto-detected)
+blackbox open                           # Generate interactive HTML report (--launch opens browser)
+blackbox setup                          # Check environment & show MCP/hook setup
+```
+
+`[run]` always defaults to `last`, or accepts a number from `blackbox ls` (`1`, `2`), a run ID prefix (`d1aa27`), or a path. Run `blackbox help all` for all 30+ power commands (`fork`, `diff`, `shrink`, `pack`, `bench`, `mcp`, `export-tooldrift`, `export-toolwall`).
 
 From source:
 
