@@ -1,0 +1,58 @@
+name: "blackbox agent check"
+description: "Verify blackbox cassettes, run taint lineage audits, enforce policy/assertion gates, and report counterfactual replay diffs."
+author: "Faisal Fayaz"
+
+inputs:
+  mode:
+    description: "Command to run: verify | taint | assert | replay"
+    required: false
+    default: "verify"
+  cassette:
+    description: "Path to the blackbox cassette directory"
+    required: true
+  policy:
+    description: "Optional policy JSON file (for replay mode)"
+    required: false
+    default: ""
+  intervene:
+    description: "Optional intervention recipe JSON file (for replay mode)"
+    required: false
+    default: ""
+  assertions:
+    description: "Optional assertion JSON file (for assert mode)"
+    required: false
+    default: ""
+  min-severity:
+    description: "Minimum taint severity (medium | high | critical)"
+    required: false
+    default: "medium"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run blackbox
+      shell: bash
+      run: |
+        set -euo pipefail
+        BIN="${{ github.action_path }}/bin/blackbox.js"
+        case "${{ inputs.mode }}" in
+          verify)
+            node "$BIN" verify "${{ inputs.cassette }}"
+            ;;
+          taint)
+            node "$BIN" taint "${{ inputs.cassette }}" --min-severity "${{ inputs.min-severity }}" --format markdown --fail-on-taint
+            ;;
+          assert)
+            node "$BIN" assert "${{ inputs.cassette }}" --spec "${{ inputs.assertions }}"
+            ;;
+          replay)
+            ARGS=(replay --cassette "${{ inputs.cassette }}" --format markdown --fail-on-divergence)
+            if [ -n "${{ inputs.intervene }}" ]; then ARGS+=(--intervene "${{ inputs.intervene }}"); fi
+            if [ -n "${{ inputs.policy }}" ]; then ARGS+=(--policy "${{ inputs.policy }}"); fi
+            node "$BIN" "${ARGS[@]}"
+            ;;
+          *)
+            echo "Unknown mode: ${{ inputs.mode }}" >&2
+            exit 1
+            ;;
+        esac

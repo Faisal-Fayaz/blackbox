@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { evaluateAssertions, formatAssertionsText, shrinkCassette } from "./assert-shrink.js";
+import { packCassette, unpackCassette } from "./bundle.js";
 import { CassetteReader, listCassettes } from "./cassette.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
 import { buildBranchTree, forkReplaySession, formatBranchTreeText } from "./fork-engine.js";
@@ -46,6 +48,10 @@ Usage:
 
   blackbox diff <runA> <runB> [--format text|markdown|json] [--fail-on-diff]
   blackbox taint <cassette> [--format text|markdown|json] [--min-severity medium|high|critical] [--fail-on-taint]
+  blackbox assert <cassette> --spec <assertions.json> [--format text|json]
+  blackbox shrink <cassette> [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--out <dir>]
+  blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies]
+  blackbox unpack <bundle.bbx.gz> --out <dir> [--force]
   blackbox verify <cassette>
   blackbox inspect <cassette> [--format text|json]
   blackbox restore <cassette> [--seq <n>] [--before] --out <dir> [--force]
@@ -134,6 +140,14 @@ export async function main(argv) {
         return cmdDiff(parsed);
       case "taint":
         return cmdTaint(parsed);
+      case "assert":
+        return cmdAssert(parsed);
+      case "shrink":
+        return cmdShrink(parsed);
+      case "pack":
+        return cmdPack(parsed);
+      case "unpack":
+        return cmdUnpack(parsed);
       case "report":
         return cmdReport(parsed);
       case "export-tooldrift":
@@ -501,6 +515,61 @@ function cmdTaint({ args, flags }) {
 
   if (!report.ok) return 2;
   if (flags["fail-on-taint"] && report.tainted) return 4;
+  return 0;
+}
+
+function cmdAssert({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("assert requires <cassette>.");
+  const spec = strFlag(flags.spec);
+  if (!spec) throw new Error("assert requires --spec <assertions.json>.");
+  const res = evaluateAssertions(new CassetteReader(dir), spec);
+  if ((strFlag(flags.format) ?? "text") === "json") {
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else {
+    process.stdout.write(`${formatAssertionsText(res)}\n`);
+  }
+  return res.ok ? 0 : 5;
+}
+
+function cmdShrink({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("shrink requires <cassette>.");
+  const res = shrinkCassette(new CassetteReader(dir), {
+    outDir: strFlag(flags.out),
+    policyPath: strFlag(flags.policy),
+    policyCmd: strFlag(flags["policy-cmd"]),
+    taint: Boolean(flags.taint),
+    error: Boolean(flags.error),
+    minSeverity: strFlag(flags["min-severity"]) ?? "medium",
+  });
+  process.stdout.write(
+    `Shrunk ${res.originalCalls} -> ${res.reducedCalls} tool call(s): [${res.keptTools.join(", ")}]${res.outDir ? ` -> ${res.outDir}` : ""}\n`,
+  );
+  return 0;
+}
+
+function cmdPack({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("pack requires <cassette>.");
+  const out = strFlag(flags.out);
+  if (!out) throw new Error("pack requires --out <bundle.bbx.gz>.");
+  const res = packCassette(dir, out, { scrubBodies: Boolean(flags["scrub-bodies"]) });
+  process.stdout.write(
+    `Packed ${res.eventCount} events / ${res.blobCount} blob(s) (${res.bytes} bytes${res.scrubbedBodies ? ", scrubbed" : ""}) -> ${res.outPath}\n`,
+  );
+  return 0;
+}
+
+function cmdUnpack({ args, flags }) {
+  const bundlePath = args[0];
+  if (!bundlePath) throw new Error("unpack requires <bundle.bbx.gz>.");
+  const out = strFlag(flags.out);
+  if (!out) throw new Error("unpack requires --out <dir>.");
+  const res = unpackCassette(bundlePath, out, { force: Boolean(flags.force) });
+  process.stdout.write(
+    `Unpacked ${res.eventCount} events / ${res.blobCount} blob(s) (verified, root ${res.rootHash.slice(0, 12)}) -> ${res.dir}\n`,
+  );
   return 0;
 }
 
