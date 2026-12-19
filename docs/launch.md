@@ -2,37 +2,48 @@
 
 ## Show HN
 
-**Title:** Show HN: Blackbox – Zero-dep flight recorder & fork-and-resume replay for MCP agents
+**Title:** Show HN: Blackbox – Zero-dep flight recorder, taint auditor & replay harness for AI agents
 
 **Body:**
 
-Most AI agent guardrails log *which tool* got called. When something goes wrong, they don't keep what the server returned, which `tools/list` schema was advertised, what the LLM streamed, or what changed on disk.
+Most AI agent guardrails log *which tool* got called. When something goes wrong, they don't preserve *what the server returned*, *which `tools/list` schema was advertised*, *what the LLM streamed*, or *what changed on disk*.
 
-I built **blackbox** (`npx -p blackbox-agent blackbox`, zero runtime dependencies, Node >= 22) to make agent runs behave like deterministic, diffable, tamper-evident artifacts:
+I built **blackbox** (`npm i -g blackbox-agent`, or `npx -p blackbox-agent blackbox --help`; zero runtime dependencies, Node >= 22) to turn agent runs into deterministic, diffable, tamper-evident artifacts:
 
-- **Tamper-evident cassettes:** `manifest.json` + SHA-256 hash-chained `tape.jsonl` + deduplicated blobs. Secrets (API keys, bearer tokens, JWTs, GitHub/AWS/Slack/Google keys, PEM blocks) are redacted at write time with deterministic `<REDACTED:8hex>` tags so equality checks and secret-exfil lineage keep working without writing raw secrets to disk.
-- **Full-stack capture:** MCP stdio and Streamable HTTP/SSE proxies, unbuffered OpenAI/Anthropic SSE proxy, appendable session hooks, combined correlated `record` mode (`causedByLlmSeq` / `causedByToolCallId`), and one-command `blackbox run` / `wrap-config`.
-- **Time-travel & fork-and-resume replay:** git-aware workspace snapshots with stat caching, path-jailed `blackbox restore`, and `blackbox fork --at <seq>` — replays frozen history up to step #k, restores the pre-step workspace into an isolated sandbox, injects an intervention (swapped tool result, `tooldrift` surface, policy, or fault), and hands off live to a child cassette.
-- **Zero-LLM taint lineage:** tracks untrusted external outputs through zero-width stripping, URL/base64 decoding, and multi-hop carriers into destructive sinks — plus `shrink` (ddmin reducer), `.bbx.gz` sharing (`--scrub-bodies`), `bench` (Pareto frontier), a read-only `blackbox mcp` server for agents, and a GitHub Action.
+```bash
+blackbox rec -- node my-server.mjs     # record MCP (or --http <url>, --llm <url> -- <agent>)
+blackbox ls                             # list runs (numbered, newest = last)
+blackbox show                           # timeline + integrity + taint + est. USD cost
+blackbox check --format sarif           # CI gate: integrity + taint + MCP rug pulls + policy
+blackbox replay last my-policy.json     # counterfactual replay (auto-detects policy vs recipe)
+blackbox open                           # self-contained HTML report (--launch opens browser)
+```
+
+What's inside:
+- **Tamper-evident & signed cassettes:** `manifest.json` + SHA-256 hash-chained `tape.jsonl` + deduplicated blobs (incl. base64 MCP media), optional Ed25519 `keygen` / `sign` / `verify --pubkey`, deterministic write-time `<REDACTED:8hex>` secret redaction, and opt-in `--redact-pii` (emails, SSNs, Luhn-checked cards, phones, IPv4).
+- **Zero-friction capture & import:** MCP stdio and Streamable HTTP/SSE proxies, unbuffered OpenAI (incl. Responses API) / Anthropic SSE proxy, W3C `traceparent` capture, appendable hooks, `wrap-config`, plus `blackbox import --latest` for real Claude Code & Codex CLI JSONL transcripts and ATIF / `toolwall` logs.
+- **Time-travel, fork-and-resume & live tail:** git-aware workspace snapshots, path-jailed `restore`, `blackbox fork --at <seq>` into an isolated sandbox with live handoff, `blackbox watch` with real-time rug-pull & taint alerts, ddmin `shrink`, `.bbx.gz` bundles, and Pareto `bench`.
+- **OWASP MCP Top 10 & ecosystem export:** zero-LLM taint lineage (zero-width, URL, base64, multi-hop) + mid-session `tools/list` rug-pull detection (`MCP03`), SARIF 2.1.0 for GitHub Code Scanning, OpenTelemetry GenAI + MCP `OTLP/JSON` (`export otel --push`), `ATIF-v1.5` (`export atif`), eval JSONL (`export evals`), PR-ready Markdown incident summaries (`show --md`), and a root-jailed read-only `blackbox mcp` server (9 tools).
 
 Repo: https://github.com/Faisal-Fayaz/blackbox
 npm: https://www.npmjs.com/package/blackbox-agent
 
-On a frozen 32-case scorecard (`blackbox scorecard`): 12/12 recall (F1 1.0), 0/10 benign FPs, 6/6 tamper caught, 0/4 secret leaks, ~0.24 ms avg replay latency. Also dogfooded against a real Rust MCP server (`cartograph`), exporting straight into `tooldrift` with an exact surface hash match (`e91abd3c8c56`).
+On a frozen 42-case scorecard (`blackbox scorecard`): `15/15` attack recall (incl. obfuscated prompt injection + mid-session `MCP03` rug pulls, F1 `1.0`), `0/10` benign false positives, `6/6` tamper caught, `3/3` Ed25519 signature checks, `0/4` secret leaks, and `0/4` opt-in PII leaks.
 
-Would love feedback on what real-world capture transports or agent frameworks would make this most useful to you.
+Would love feedback on which agent frameworks, OTel backends, or MCP transports you'd want supported next.
 
 ---
 
 ## X / Twitter
 
-Built **blackbox** — a zero-dep flight recorder & fork-and-resume replay harness for MCP + LLM agents.
+Built **blackbox** v0.6.0 — a zero-dep flight recorder & counterfactual replay harness for MCP + LLM agents.
 
-• Record MCP (stdio + Streamable HTTP), OpenAI/Anthropic SSE, hooks, and git-aware workspace diffs
-• Hash-chained cassettes with write-time `<REDACTED:8hex>` redaction
-• `blackbox fork --at 8`: replay frozen prefix, restore pre-mutation sandbox, intervene, hand off live
-• Zero-LLM indirect prompt-injection taint lineage (base64, URL-enc, zero-width, multi-hop)
-• Portable `.bbx.gz` bundles, ddmin `shrink`, Pareto `bench`, read-only `blackbox mcp`
+• 5-command UX: `rec`, `ls`, `show`, `check`, `replay` (plus `open` for interactive HTML)
+• Import real Claude Code / Codex transcripts (`blackbox import --latest`) & ATIF
+• Export OTel GenAI+MCP OTLP, SARIF 2.1.0, ATIF-v1.5, eval JSONL, & PR Markdown
+• Ed25519 cassette signing, `<REDACTED:8hex>` secret tags, & opt-in `--redact-pii`
+• Zero-LLM taint lineage + mid-session `MCP03` rug-pull detection + live `watch`
+• `fork --at <seq>`, ddmin `shrink`, Pareto `bench`, read-only `blackbox mcp`
 
 `npx -p blackbox-agent blackbox --help`
 https://github.com/Faisal-Fayaz/blackbox
@@ -41,4 +52,4 @@ https://github.com/Faisal-Fayaz/blackbox
 
 ## awesome-mcp submission line
 
-- **[blackbox](https://github.com/Faisal-Fayaz/blackbox)** — Zero-dependency flight recorder, fork-and-resume counterfactual replay harness, taint lineage auditor, and read-only cassette MCP server for AI agents.
+- **[blackbox](https://github.com/Faisal-Fayaz/blackbox)** — Zero-dependency flight recorder, fork-and-resume counterfactual replay harness, OWASP MCP taint & rug-pull auditor (SARIF / OTel / ATIF / Ed25519), and read-only cassette MCP server for AI agents.

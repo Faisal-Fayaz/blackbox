@@ -10,7 +10,7 @@ import { generateCompletions } from "./completions.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
 import { formatDoctorText, runDoctor } from "./doctor.js";
 import { buildBranchTree, forkReplaySession, formatBranchTreeText } from "./fork-engine.js";
-import { exportAtif, exportEvalsJsonl, importSessionFile } from "./formats.js";
+import { exportAtif, exportEvalsJsonl, findLatestLocalSession, importSessionFile } from "./formats.js";
 import { importToolwallLog, recordHookEvent } from "./hook-recorder.js";
 import { exportTooldriftSnapshot, exportToolwallLog } from "./interop.js";
 import { runWithRecording } from "./launcher.js";
@@ -65,7 +65,7 @@ Advanced commands:
   blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact] [--redact-pii]
   blackbox wrap-config <mcp.json> [--out <file> | --in-place] [--workspace <dir>] [--out-root <dir>] [--only <a,b>] [--unwrap]
   blackbox install-hooks --agent <claude-code|cursor|codex> [--out <file>] [--session <id>]
-  blackbox import <file> [--format auto|claude-code|codex|atif|toolwall] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
+  blackbox import <file> | --latest [auto|claude-code|codex] [--format auto|claude-code|codex|atif|toolwall] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
   blackbox export <atif|otel|evals|md|tooldrift|toolwall> [run] [--out <file>] [--push <otlp-url>] [--header k=v]
   blackbox keygen [--out <dir>]
   blackbox sign [run] --key <priv.pem>
@@ -416,13 +416,21 @@ function cmdImport({ args, flags }) {
     );
     return 0;
   }
-  const filePath = args[0] ?? strFlag(flags.file);
+  let filePath = args[0] ?? strFlag(flags.file);
+  let format = strFlag(flags.format) ?? "auto";
+  if (flags.latest) {
+    const agent = typeof flags.latest === "string" ? flags.latest : (format !== "auto" ? format : "auto");
+    const found = findLatestLocalSession(agent);
+    filePath = found.path;
+    if (format === "auto") format = found.format;
+    process.stderr.write(`[blackbox] found latest ${found.format} session: ${filePath}\n`);
+  }
   if (!filePath) {
-    throw new Error("import requires <file> (claude-code, codex, atif, toolwall) or --toolwall <log.jsonl>.");
+    throw new Error("import requires <file> (claude-code, codex, atif, toolwall), --latest, or --toolwall <log.jsonl>.");
   }
   const res = importSessionFile({
     filePath,
-    format: strFlag(flags.format) ?? "auto",
+    format,
     outDir: strFlag(flags.out),
     label: strFlag(flags.label),
     redact: !flags["no-redact"],

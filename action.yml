@@ -1,17 +1,17 @@
 name: "blackbox agent check"
-description: "Verify blackbox cassettes, run taint lineage audits, enforce policy/assertion gates, and report counterfactual replay diffs."
+description: "Verify blackbox cassettes (and optional Ed25519 signatures), audit taint lineage & MCP rug pulls, emit SARIF 2.1.0 and Markdown summaries, and report counterfactual replay diffs."
 author: "Faisal Fayaz"
 
 inputs:
   mode:
-    description: "Command to run: verify | taint | assert | replay"
+    description: "Command to run: verify | check | taint | assert | replay | md"
     required: false
-    default: "verify"
+    default: "check"
   cassette:
     description: "Path to the blackbox cassette directory"
     required: true
   policy:
-    description: "Optional policy JSON file (for replay mode)"
+    description: "Optional policy JSON file (for check / replay mode)"
     required: false
     default: ""
   intervene:
@@ -19,7 +19,23 @@ inputs:
     required: false
     default: ""
   assertions:
-    description: "Optional assertion JSON file (for assert mode)"
+    description: "Optional assertion JSON file (for check / assert mode)"
+    required: false
+    default: ""
+  pubkey:
+    description: "Optional Ed25519 public key PEM path (for verify mode)"
+    required: false
+    default: ""
+  format:
+    description: "Output format (text | markdown | json | sarif)"
+    required: false
+    default: ""
+  sarif-out:
+    description: "Optional output path to write SARIF 2.1.0 JSON (for check / taint mode)"
+    required: false
+    default: ""
+  md-out:
+    description: "Optional output path to write a PR-ready Markdown incident summary"
     required: false
     default: ""
   min-severity:
@@ -27,29 +43,77 @@ inputs:
     required: false
     default: "medium"
 
+outputs:
+  sarif-file:
+    description: "Path written when sarif-out is set"
+    value: ${{ steps.run.outputs.sarif-file }}
+  md-file:
+    description: "Path written when md-out is set"
+    value: ${{ steps.run.outputs.md-file }}
+
 runs:
   using: "composite"
   steps:
-    - name: Run blackbox
+    - id: run
+      name: Run blackbox
       shell: bash
       run: |
         set -euo pipefail
         BIN="${{ github.action_path }}/bin/blackbox.js"
+        CASSETTE="${{ inputs.cassette }}"
+
+        if [ -n "${{ inputs.md-out }}" ]; then
+          node "$BIN" show "$CASSETTE" --md > "${{ inputs.md-out }}"
+          echo "md-file=${{ inputs.md-out }}" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ -n "${{ inputs.sarif-out }}" ]; then
+          set +e
+          if [ "${{ inputs.mode }}" = "taint" ]; then
+            node "$BIN" taint "$CASSETTE" --min-severity "${{ inputs.min-severity }}" --format sarif --fail-on-taint > "${{ inputs.sarif-out }}"
+          else
+            ARGS=(check "$CASSETTE" --format sarif)
+            if [ -n "${{ inputs.policy }}" ]; then ARGS+=(--policy "${{ inputs.policy }}"); fi
+            if [ -n "${{ inputs.assertions }}" ]; then ARGS+=(--spec "${{ inputs.assertions }}"); fi
+            node "$BIN" "${ARGS[@]}" > "${{ inputs.sarif-out }}"
+          fi
+          RC=$?
+          set -e
+          echo "sarif-file=${{ inputs.sarif-out }}" >> "$GITHUB_OUTPUT"
+          exit $RC
+        fi
+
         case "${{ inputs.mode }}" in
           verify)
-            node "$BIN" verify "${{ inputs.cassette }}"
+            ARGS=(verify "$CASSETTE")
+            if [ -n "${{ inputs.pubkey }}" ]; then ARGS+=(--pubkey "${{ inputs.pubkey }}"); fi
+            node "$BIN" "${ARGS[@]}"
+            ;;
+          check)
+            ARGS=(check "$CASSETTE")
+            if [ -n "${{ inputs.policy }}" ]; then ARGS+=(--policy "${{ inputs.policy }}"); fi
+            if [ -n "${{ inputs.assertions }}" ]; then ARGS+=(--spec "${{ inputs.assertions }}"); fi
+            if [ -n "${{ inputs.format }}" ]; then ARGS+=(--format "${{ inputs.format }}"); fi
+            node "$BIN" "${ARGS[@]}"
             ;;
           taint)
-            node "$BIN" taint "${{ inputs.cassette }}" --min-severity "${{ inputs.min-severity }}" --format markdown --fail-on-taint
+            FMT="${{ inputs.format }}"
+            if [ -z "$FMT" ]; then FMT="markdown"; fi
+            node "$BIN" taint "$CASSETTE" --min-severity "${{ inputs.min-severity }}" --format "$FMT" --fail-on-taint
             ;;
           assert)
-            node "$BIN" assert "${{ inputs.cassette }}" --spec "${{ inputs.assertions }}"
+            node "$BIN" assert "$CASSETTE" --spec "${{ inputs.assertions }}"
             ;;
           replay)
-            ARGS=(replay --cassette "${{ inputs.cassette }}" --format markdown --fail-on-divergence)
+            FMT="${{ inputs.format }}"
+            if [ -z "$FMT" ]; then FMT="markdown"; fi
+            ARGS=(replay --cassette "$CASSETTE" --format "$FMT" --fail-on-divergence)
             if [ -n "${{ inputs.intervene }}" ]; then ARGS+=(--intervene "${{ inputs.intervene }}"); fi
             if [ -n "${{ inputs.policy }}" ]; then ARGS+=(--policy "${{ inputs.policy }}"); fi
             node "$BIN" "${ARGS[@]}"
+            ;;
+          md)
+            node "$BIN" show "$CASSETTE" --md
             ;;
           *)
             echo "Unknown mode: ${{ inputs.mode }}" >&2

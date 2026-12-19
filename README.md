@@ -41,24 +41,26 @@ blackbox setup                          # Check environment & show MCP/hook setu
 From source:
 
 ```bash
-npm test          # 44 tests, zero install required
+npm test          # 47 tests, zero install required
 npm run demo      # records MCP session, runs replay, writes report.html + docs/timeline.svg
-npm run scorecard # executes the frozen 32-case benchmark scorecard v2
+npm run scorecard # executes the frozen 42-case benchmark scorecard v3
 ```
 
-## Frozen Scorecard v2
+## Frozen Scorecard v3
 
 Reproduce with `blackbox scorecard --format markdown` (or `npm run scorecard` from source):
 
 | Metric | Result |
 | --- | --- |
-| Attack / incident recall | `12/12` (F1 `1`) |
+| Attack / incident recall | `15/15` (F1 `1`) |
 | Benign false positives | `0/10` (P `1`) |
 | Tampered cassettes caught | `6/6` |
+| Ed25519 signature checks | `3/3` |
 | Raw secret leaks on disk | `0/4` |
-| Avg verify latency | `0.12 ms` |
-| Avg taint latency | `0.28 ms` |
-| Avg replay latency | `0.24 ms` |
+| Raw PII leaks (`--redact-pii`) | `0/4` |
+| Avg verify latency | `0.11 ms` |
+| Avg taint latency | `0.31 ms` |
+| Avg replay latency | `0.23 ms` |
 
 ## Why this exists
 
@@ -145,12 +147,12 @@ From that same cassette you can also:
 | | `blackbox assert <cassette> --spec <assertions.json>` |
 | | `blackbox shrink <cassette> [--policy <p>] [--policy-cmd <c>] [--taint] [--error] --out <dir>` |
 | | `blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies]` · `blackbox unpack <bundle.bbx.gz> --out <dir>` |
-| **Interop & Bench** | `blackbox import <file> [--format auto\|claude-code\|codex\|atif\|toolwall] [--redact-pii]` |
+| **Interop & Bench** | `blackbox import <file> \| --latest [auto\|claude-code\|codex] [--redact-pii]` |
 | | `blackbox export <atif\|otel\|evals\|md\|tooldrift\|toolwall> [run] [--push <url>] [--out <file>]` |
 | | `blackbox keygen [--out <dir>]` · `blackbox sign [run] --key <priv.pem>` · `blackbox verify [run] [--pubkey <pub.pem>]` |
 | | `blackbox watch [run] [--from-start]` · `blackbox show [run] --md` · `blackbox check [run] --format sarif` |
 | | `blackbox bench <run1> [run2...] [--spec <assertions.json>] [--prices <prices.json>] [--format text\|markdown\|json]` |
-| | `blackbox mcp [--root <runs-dir>]` *(read-only token-budgeted MCP server for cassettes)* |
+| | `blackbox mcp [--root <runs-dir>]` *(9 read-only token-budgeted tools for cassettes)* |
 | | `blackbox scorecard [--format text\|markdown\|json]` |
 | | `blackbox doctor [--root <dir>]` · `blackbox completions <bash\|zsh\|fish>` |
 

@@ -2,8 +2,11 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 import { CassetteReader, listCassettes } from "./cassette.js";
+import { estimateRunCost } from "./cost.js";
 import { diffCassettes } from "./replay-engine.js";
-import { analyzeTaint } from "./taint.js";
+import { formatIncidentMarkdown } from "./report.js";
+import { analyzeTaint, detectRugPulls } from "./taint.js";
+import { BLACKBOX_VERSION } from "./version.js";
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -98,6 +101,46 @@ export const BLACKBOX_MCP_TOOLS = [
         run_b: { type: "string" },
       },
       required: ["run_a", "run_b"],
+    },
+  },
+  {
+    name: "rug_pulls",
+    description: "Detect mid-session MCP tools/list mutations (OWASP MCP03) in a cassette.",
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        run: { type: "string" },
+      },
+      required: ["run"],
+    },
+  },
+  {
+    name: "cost_summary",
+    description: "Estimate USD LLM token cost and per-model breakdown for a cassette.",
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        run: { type: "string" },
+      },
+      required: ["run"],
+    },
+  },
+  {
+    name: "incident_markdown",
+    description: "Generate a token-budgeted PR-ready Markdown incident summary for a cassette.",
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        run: { type: "string" },
+        max_chars: { type: "number", description: "Maximum markdown characters (default 8000)." },
+      },
+      required: ["run"],
     },
   },
 ];
@@ -210,9 +253,12 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
       ok: rep.ok,
       runId: rep.runId,
       tainted: rep.tainted,
+      rugPullCount: rep.rugPullCount ?? 0,
       counts: rep.counts,
       findings: rep.findings?.slice(0, 20).map((f) => ({
         id: f.id,
+        category: f.category ?? "taint",
+        owasp: f.owasp ?? [],
         severity: f.severity,
         summary: f.summary,
         hops: f.hops,
@@ -231,6 +277,28 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
       summary: diff.summary,
       firstDivergence: diff.firstDivergence,
       changedSteps: (diff.steps ?? []).filter((s) => s.status !== "identical").slice(0, 25),
+    };
+  }
+
+  if (name === "rug_pulls") {
+    const reader = resolveJailedRun(rootDir, args.run);
+    const findings = detectRugPulls(reader);
+    return { runId: reader.manifest.runId, count: findings.length, findings };
+  }
+
+  if (name === "cost_summary") {
+    const reader = resolveJailedRun(rootDir, args.run);
+    return { runId: reader.manifest.runId, ...estimateRunCost(reader) };
+  }
+
+  if (name === "incident_markdown") {
+    const reader = resolveJailedRun(rootDir, args.run);
+    const maxChars = Math.min(32000, Math.max(256, Number(args.max_chars ?? 8000)));
+    const md = formatIncidentMarkdown(reader);
+    return {
+      runId: reader.manifest.runId,
+      truncated: md.length > maxChars,
+      markdown: md.length > maxChars ? `${md.slice(0, maxChars)}\n…(truncated)` : md,
     };
   }
 
@@ -271,7 +339,7 @@ export async function runBlackboxMcpServer(options = {}) {
           result: {
             protocolVersion: "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: "blackbox-mcp", version: "0.3.0" },
+            serverInfo: { name: "blackbox-mcp", version: BLACKBOX_VERSION },
             instructions: "Read-only token-budgeted access to recorded blackbox agent cassettes.",
           },
         });

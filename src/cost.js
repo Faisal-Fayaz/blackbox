@@ -43,8 +43,14 @@ export function estimateEventCost(ev, table = DEFAULT_PRICES_PER_MTOK) {
   const rate = lookupModelPrice(ev.model, table);
   if (!rate) return null;
   const inTok = Number(ev.usage.prompt_tokens ?? ev.usage.input_tokens ?? 0) || 0;
+  const cachedIn = Number(ev.usage.cache_read_input_tokens ?? ev.usage.cached_input_tokens ?? 0) || 0;
+  const cacheWrite = Number(ev.usage.cache_creation_input_tokens ?? ev.usage.cache_write_input_tokens ?? 0) || 0;
   const outTok = Number(ev.usage.completion_tokens ?? ev.usage.output_tokens ?? 0) || 0;
-  const usd = (inTok * rate.input + outTok * rate.output) / 1_000_000;
+  // Standard prompt-caching multipliers when cache tokens are broken out separately
+  const effectiveIn = ev.usage.cached_input_tokens !== undefined
+    ? Math.max(0, inTok - cachedIn - cacheWrite) + cachedIn * 0.1 + cacheWrite * 1.25
+    : inTok + cachedIn * 0.1 + cacheWrite * 1.25;
+  const usd = (effectiveIn * rate.input + outTok * rate.output) / 1_000_000;
   return Math.round(usd * 1_000_000) / 1_000_000;
 }
 

@@ -2,6 +2,16 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.6.0 — 2026-12-19
+
+- Centralized version reporting (`src/version.js`) reading from `package.json` across ATIF, OTLP, SARIF, and `blackbox mcp`.
+- Upgraded `action.yml` for `v0.5+` CI workflows: added `check` and `md` modes, `pubkey` verification, `sarif-out` (GitHub Code Scanning), and `md-out` (PR incident summary) outputs.
+- Hardened Claude Code and Codex CLI importers (`src/formats.js`) against real-world transcripts (scanning past 15 prelude lines, recognizing `permission-mode` / `file-history-snapshot` / `turn_context` / `token_usage_record` / `custom_tool_call`, skipping empty `thinking` blocks, extracting array `tool_result` text), and added `blackbox import --latest [auto|claude-code|codex]`.
+- Added prompt-caching token cost adjustments (`cache_read_input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`) in `src/cost.js`.
+- Upgraded `blackbox watch` (`src/watch.js`) to detect description/schema/annotation rug pulls (`MCP03`) via `diffToolSurfaces` and live indirect prompt-injection taint alerts (`MCP01`/`MCP06`).
+- Expanded `blackbox mcp` (`src/mcp-server.js`) from 6 to 9 read-only tools (`rug_pulls`, `cost_summary`, `incident_markdown`) and added OWASP/category metadata to `taint_summary`.
+- Upgraded frozen benchmark scorecard to v3 (**42 cases**: adds 3 mid-session `MCP03` rug pulls, 3 Ed25519 signature checks, and 4 opt-in PII redaction checks) and refreshed `docs/launch.md`.
+
 ## 0.5.0 — 2026-12-19
 
 - Added auto-detecting session importer (`src/formats.js`) for Claude Code JSONL, Codex CLI JSONL, ATIF JSON/JSONL, and `toolwall` logs (`blackbox import <file>`), plus `ATIF-v1.5` export (`blackbox export atif`).

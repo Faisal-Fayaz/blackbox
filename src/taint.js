@@ -1,5 +1,6 @@
 import { shortHash } from "./canonical.js";
 import { diffToolSurfaces } from "./interop.js";
+import { BLACKBOX_VERSION } from "./version.js";
 
 const DEFAULT_SOURCE_RE =
   /(fetch|web|http|curl|browse|search|issue|email|mail|slack|comment|scrape|read_url|download|ticket|rss|feed)/i;
@@ -459,7 +460,7 @@ export function formatTaintMarkdown(report) {
  * Emit SARIF 2.1.0 for GitHub Code Scanning, DefectDojo, and IDE security panels.
  */
 export function formatSarif(runId, findings = [], options = {}) {
-  const { checkResult = null, version = "0.5.0" } = options;
+  const { checkResult = null, version = BLACKBOX_VERSION } = options;
   const rulesMap = new Map();
   const ensureRule = (ruleId, shortDesc, tags = []) => {
     if (rulesMap.has(ruleId)) return;

@@ -76,6 +76,12 @@ test("blackbox read-only MCP server enforces root jail and serves token-budgeted
     assert.equal(ev.tool, "fetch_issue");
     const diff = dispatchBlackboxTool(tmp, "diff_runs", { run_a: "r1", run_b: "r2" });
     assert.equal(diff.identical, false);
+    const rugs = dispatchBlackboxTool(tmp, "rug_pulls", { run: "r1" });
+    assert.equal(rugs.count, 0);
+    const cost = dispatchBlackboxTool(tmp, "cost_summary", { run: "r1" });
+    assert.equal(cost.unpricedCalls, 1);
+    const md = dispatchBlackboxTool(tmp, "incident_markdown", { run: "r1", max_chars: 2000 });
+    assert.match(md.markdown, /incident summary/);
 
     // Round-trip stdio JSON-RPC initialize + tools/list + tools/call
     const input = new PassThrough();
@@ -100,7 +106,7 @@ test("blackbox read-only MCP server enforces root jail and serves token-budgeted
     await done;
 
     assert.equal(replies.length, 3);
-    assert.equal(replies[1].result.tools.length, 6);
+    assert.equal(replies[1].result.tools.length, 9);
     assert.ok(replies[1].result.tools.every((t) => t.annotations.readOnlyHint === true));
     assert.equal(JSON.parse(replies[2].result.content[0].text).count, 2);
   } finally {

@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 
+import { BLACKBOX_VERSION } from "./version.js";
+
 /**
  * OpenTelemetry GenAI + MCP Semantic Conventions exporter (OTLP/JSON).
  * Emits standard `resourceSpans` JSON accepted by Langfuse, Laminar,
@@ -131,12 +133,12 @@ export function exportOtelOtlp(reader) {
         resource: {
           attributes: [
             kv("service.name", "blackbox"),
-            kv("service.version", "0.5.0"),
+            kv("service.version", BLACKBOX_VERSION),
           ],
         },
         scopeSpans: [
           {
-            scope: { name: "blackbox.otlp", version: "0.5.0" },
+            scope: { name: "blackbox.otlp", version: BLACKBOX_VERSION },
             spans,
           },
         ],
