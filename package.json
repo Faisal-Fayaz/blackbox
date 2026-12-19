@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Flight recorder and counterfactual replay harness for AI agents: record MCP calls, LLM traffic, and workspace mutations into tamper-evident cassettes, then replay offline, fork live, audit taint lineage, and diff interventions.",
   "bin": {
-    "blackbox": "./bin/blackbox.js"
+    "blackbox": "bin/blackbox.js"
   },
   "engines": {
     "node": ">=22"
@@ -17,6 +17,7 @@
   "files": [
     "bin/",
     "src/",
+    "docs/timeline.svg",
     "action.yml",
     "CHANGELOG.md",
     "SECURITY.md",
@@ -41,5 +42,9 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Faisal-Fayaz/blackbox.git"
+  },
+  "homepage": "https://github.com/Faisal-Fayaz/blackbox#readme",
+  "bugs": {
+    "url": "https://github.com/Faisal-Fayaz/blackbox/issues"
   }
 }

@@ -1,14 +1,37 @@
 # blackbox
 
+[![CI](https://github.com/Faisal-Fayaz/blackbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Faisal-Fayaz/blackbox/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/blackbox-agent.svg)](https://www.npmjs.com/package/blackbox-agent)
+[![Node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Record an agent run once. Replay it offline. Fork from any step, audit taint lineage, and prove what changed.**
 
 `blackbox` is a zero-dependency flight recorder and counterfactual replay harness for AI agents (`node >= 22`). It captures MCP stdio & Streamable HTTP traffic, OpenAI/Anthropic HTTP + SSE traffic, hook events, and git-aware workspace mutations into tamper-evident, content-addressed cassettes — then lets you restore past workspace states, fork-and-resume live against isolated sandboxes, trace indirect prompt-injection taint lineage, shrink failing sessions, and gate CI.
 
 ![blackbox counterfactual timeline](docs/timeline.svg)
 
+## Install
+
+```bash
+# Global CLI
+npm install -g blackbox-agent
+
+# Or run without installing
+npx --package=blackbox-agent blackbox --help
+```
+
+From source:
+
+```bash
+npm test          # 30 tests, zero install required
+npm run demo      # records MCP session, runs replay, writes report.html + docs/timeline.svg
+npm run scorecard # executes the frozen 18-case benchmark scorecard
+```
+
 ## Frozen Scorecard v1
 
-Reproduce with `npm run scorecard` (`node bin/blackbox.js scorecard --format markdown`):
+Reproduce with `blackbox scorecard --format markdown` (or `npm run scorecard` from source):
 
 | Metric | Result |
 | --- | --- |
@@ -29,13 +52,16 @@ Policy logs tell you *what was called*. They don't preserve *what the server ret
 3. **Zero-dependency, cross-platform** — raw JSON-RPC capture for MCP stdio and Streamable HTTP/SSE, unbuffered OpenAI/Anthropic SSE proxy, and pure `node:zlib` `.bbx.gz` bundles with zero external packages.
 4. **Full ecosystem interop** — exports `tooldrift` `schemaVersion: 1` snapshots, imports & exports `toolwall` JSONL decision logs, and delegates live policy evaluation via `--policy-cmd`.
 
-## Quick start
+## MCP security suite
 
-```bash
-npm test          # 30 tests, zero install required
-npm run demo      # records MCP session, runs replay, writes report.html + docs/timeline.svg
-npm run scorecard # executes the frozen 18-case benchmark scorecard
-```
+`blackbox` pairs cleanly with three sibling tools:
+
+| Tool | Stage | What it answers |
+| --- | --- | --- |
+| [`canary`](https://github.com/Faisal-Fayaz/canary) | Pre-connect | Is this MCP server risky before my agent trusts it? |
+| [`tooldrift`](https://github.com/Faisal-Fayaz/tooldrift) | Surface diff | Did `tools/list` silently change? (`blackbox export-tooldrift`) |
+| [`toolwall`](https://github.com/Faisal-Fayaz/toolwall) | Runtime gate | Should this specific tool call + arguments be allowed? (`--policy-cmd` / `export-toolwall`) |
+| **`blackbox`** | Post-run & CI | What actually happened, where did it diverge, and did untrusted bytes leak into a sink? |
 
 ## Flagship case study (from `npm run demo`)
 

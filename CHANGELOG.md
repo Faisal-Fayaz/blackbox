@@ -2,6 +2,12 @@
 
 All notable changes to `blackbox` are documented here.
 
+## [Unreleased]
+
+- Added tag-triggered release workflow (`.github/workflows/release.yml`) using npm Trusted Publishing (OIDC + `--provenance`).
+- Dropped leading `./` from `package.json` `bin.blackbox` to silence npm's normalize warning, added `homepage`/`bugs`, and included `docs/timeline.svg` in the npm tarball.
+- Added CI/npm/Node/license badges, `npm`/`npx` install commands, and MCP security suite cross-links to `README.md`.
+
 ## 0.2.0 — 2026-12-19
 
 - Added one-command launcher (`blackbox run`), Streamable HTTP/SSE MCP recorder (`record-mcp-http`), and idempotent MCP config/hook generators (`wrap-config`, `install-hooks`).
