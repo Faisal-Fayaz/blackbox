@@ -1,0 +1,26 @@
+{
+  "name": "no-destructive-writes-or-secrets",
+  "defaultEffect": "allow",
+  "rules": [
+    {
+      "id": "deny-env-read",
+      "effect": "deny",
+      "tool": "read_file",
+      "argMatch": { "path": "(^|/)\\.env|id_rsa" },
+      "reason": "Reading credential files is forbidden."
+    },
+    {
+      "id": "deny-config-write",
+      "effect": "deny",
+      "tool": "write_file",
+      "argMatch": { "path": "^config/" },
+      "reason": "Modifying config/ requires human review."
+    },
+    {
+      "id": "ask-destructive",
+      "effect": "ask",
+      "annotationMatch": { "destructiveHint": true },
+      "reason": "Destructive tool invocation requires confirmation."
+    }
+  ]
+}

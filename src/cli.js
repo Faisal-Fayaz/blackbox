@@ -1,0 +1,403 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import { CassetteReader, listCassettes } from "./cassette.js";
+import { importToolwallLog, recordHookEvent } from "./hook-recorder.js";
+import { exportTooldriftSnapshot, exportToolwallLog } from "./interop.js";
+import { startLlmRecorder } from "./llm-recorder.js";
+import { recordMcpStdio } from "./mcp-recorder.js";
+import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
+import { runReplayMcpServer, startReplayLlmServer } from "./replay-servers.js";
+import { recordCombinedSession } from "./session-recorder.js";
+import {
+  formatDiffMarkdown,
+  formatDiffText,
+  formatInspectText,
+  formatReplayMarkdown,
+  formatReplayText,
+  formatVerifyText,
+  renderHtmlReport,
+} from "./report.js";
+
+const HELP = `blackbox — Flight recorder & counterfactual replay harness for AI agents
+
+Usage:
+  blackbox record --llm-target <url> [--llm-port <n>] [--llm-url-file <path>] [--workspace <dir>] [--snapshot auto|always|none] [--out <dir>] [--label <text>] [--no-redact] -- <mcp-cmd> [args...]
+  blackbox record-mcp [--out <dir>] [--workspace <dir>] [--snapshot auto|always|none] [--label <text>] [--no-redact] -- <cmd> [args...]
+  blackbox record-llm --target <url> [--port <n>] [--host <addr>] [--out <dir>] [--label <text>] [--no-redact]
+  blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact]    (reads hook JSON on stdin)
+  blackbox import --toolwall <log.jsonl> [--out <dir>] [--label <text>] [--no-redact]
+
+  blackbox replay --cassette <dir> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--format text|markdown|json] [--fail-on-divergence]
+  blackbox replay-mcp --cassette <dir> [--mode strict|fuzzy] [--intervene <recipe.json>]
+  blackbox replay-llm --cassette <dir> [--port <n>] [--host <addr>] [--mode fifo|strict]
+
+  blackbox diff <runA> <runB> [--format text|markdown|json] [--fail-on-diff]
+  blackbox verify <cassette>
+  blackbox inspect <cassette> [--format text|json]
+  blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--out <report.html>]
+  blackbox export-tooldrift <cassette> [--which first|last|<seq>] [--out <snapshot.json>]
+  blackbox export-toolwall <cassette> [--out <decisions.jsonl>]
+  blackbox list [--root <dir>]
+`;
+
+export function parseArgs(argv) {
+  const dashIdx = argv.indexOf("--");
+  const head = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+  const rest = dashIdx === -1 ? [] : argv.slice(dashIdx + 1);
+
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < head.length; i++) {
+    const tok = head[i];
+    if (tok.startsWith("--")) {
+      const eq = tok.indexOf("=");
+      if (eq !== -1) {
+        flags[tok.slice(2, eq)] = tok.slice(eq + 1);
+      } else {
+        const key = tok.slice(2);
+        const next = head[i + 1];
+        if (next !== undefined && !next.startsWith("--")) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else if (tok === "-h") {
+      flags.help = true;
+    } else {
+      positionals.push(tok);
+    }
+  }
+  return { command: positionals[0] ?? null, args: positionals.slice(1), flags, rest };
+}
+
+export async function main(argv) {
+  const parsed = parseArgs(argv);
+  if (!parsed.command || parsed.flags.help || parsed.command === "help") {
+    process.stdout.write(HELP);
+    return parsed.command ? 0 : 1;
+  }
+
+  try {
+    switch (parsed.command) {
+      case "record":
+        return await cmdRecord(parsed);
+      case "record-mcp":
+        return await cmdRecordMcp(parsed);
+      case "record-llm":
+        return await cmdRecordLlm(parsed);
+      case "record-hook":
+        return await cmdRecordHook(parsed);
+      case "import":
+        return cmdImport(parsed);
+      case "verify":
+        return cmdVerify(parsed);
+      case "inspect":
+        return cmdInspect(parsed);
+      case "replay":
+        return cmdReplay(parsed);
+      case "replay-mcp":
+        return await cmdReplayMcp(parsed);
+      case "replay-llm":
+        return await cmdReplayLlm(parsed);
+      case "diff":
+        return cmdDiff(parsed);
+      case "report":
+        return cmdReport(parsed);
+      case "export-tooldrift":
+        return cmdExportTooldrift(parsed);
+      case "export-toolwall":
+        return cmdExportToolwall(parsed);
+      case "list":
+        return cmdList(parsed);
+      default:
+        process.stderr.write(`Unknown command: ${parsed.command}\n\n${HELP}`);
+        return 1;
+    }
+  } catch (err) {
+    process.stderr.write(`[blackbox] error: ${err.message}\n`);
+    return 1;
+  }
+}
+
+async function cmdRecord({ flags, rest }) {
+  const llmTarget = strFlag(flags["llm-target"]);
+  if (!llmTarget) throw new Error("record requires --llm-target <url>.");
+  if (rest.length === 0) throw new Error("record requires an MCP command after `--`.");
+
+  const result = await recordCombinedSession({
+    llmTarget,
+    llmPort: flags["llm-port"] !== undefined ? Number(flags["llm-port"]) : 0,
+    llmHost: strFlag(flags["llm-host"]) ?? "127.0.0.1",
+    llmUrlFile: strFlag(flags["llm-url-file"]),
+    command: rest[0],
+    args: rest.slice(1),
+    outDir: strFlag(flags.out),
+    workspace: strFlag(flags.workspace),
+    snapshotMode: strFlag(flags.snapshot) ?? "auto",
+    label: strFlag(flags.label),
+    redact: !flags["no-redact"],
+  });
+  process.stderr.write(
+    `[blackbox] saved combined cassette: ${result.dir} (${result.manifest.eventCount} events, root ${result.manifest.rootHash.slice(0, 12)})\n`,
+  );
+  return result.exitCode;
+}
+
+async function cmdRecordMcp({ flags, rest }) {
+  if (rest.length === 0) {
+    throw new Error("record-mcp requires an upstream command after `--`.");
+  }
+  const result = await recordMcpStdio({
+    command: rest[0],
+    args: rest.slice(1),
+    outDir: strFlag(flags.out),
+    workspace: strFlag(flags.workspace),
+    snapshotMode: strFlag(flags.snapshot) ?? "auto",
+    label: strFlag(flags.label),
+    redact: !flags["no-redact"],
+  });
+  process.stderr.write(
+    `[blackbox] saved cassette: ${result.dir} (${result.manifest.eventCount} events, root ${result.manifest.rootHash.slice(0, 12)})\n`,
+  );
+  return result.exitCode;
+}
+
+async function cmdRecordLlm({ flags }) {
+  const target = strFlag(flags.target);
+  if (!target) throw new Error("record-llm requires --target <url>.");
+  const proxy = await startLlmRecorder({
+    target,
+    port: flags.port !== undefined ? Number(flags.port) : 0,
+    host: strFlag(flags.host) ?? "127.0.0.1",
+    outDir: strFlag(flags.out),
+    label: strFlag(flags.label),
+    redact: !flags["no-redact"],
+  });
+  process.stdout.write(`${proxy.url}\n`);
+  await waitForSignal();
+  const manifest = await proxy.close();
+  process.stderr.write(
+    `[blackbox] saved cassette: ${proxy.dir} (${manifest.eventCount} events, root ${manifest.rootHash.slice(0, 12)})\n`,
+  );
+  return 0;
+}
+
+async function cmdRecordHook({ flags }) {
+  const raw = readFileSync(0, "utf8");
+  const payload = JSON.parse(raw);
+  const res = recordHookEvent({
+    payload,
+    agent: strFlag(flags.agent) ?? "generic",
+    outDir: strFlag(flags.out),
+    sessionId: strFlag(flags.session),
+    append: Boolean(flags.append),
+    redact: !flags["no-redact"],
+  });
+  process.stderr.write(
+    `[blackbox] ${res.appended ? "appended hook event" : "saved hook cassette"}: ${res.dir} (seq #${res.seq})\n`,
+  );
+  return 0;
+}
+
+function cmdImport({ flags }) {
+  const toolwallPath = strFlag(flags.toolwall);
+  if (!toolwallPath) throw new Error("import requires --toolwall <log.jsonl>.");
+  const res = importToolwallLog({
+    logPath: toolwallPath,
+    outDir: strFlag(flags.out),
+    label: strFlag(flags.label),
+    redact: !flags["no-redact"],
+  });
+  process.stdout.write(
+    `Imported ${res.imported} decision(s) (${res.skipped} skipped) -> ${res.dir}\n`,
+  );
+  return 0;
+}
+
+function cmdVerify({ args }) {
+  const dir = args[0];
+  if (!dir) throw new Error("verify requires <cassette>.");
+  const reader = new CassetteReader(dir);
+  const result = reader.verify();
+  process.stdout.write(`${formatVerifyText(reader.dir, result)}\n`);
+  return result.ok ? 0 : 2;
+}
+
+function cmdInspect({ args, flags }) {
+  const dir = args[0];
+  if (!dir) throw new Error("inspect requires <cassette>.");
+  const reader = new CassetteReader(dir);
+  const format = strFlag(flags.format) ?? "text";
+  if (format === "json") {
+    process.stdout.write(
+      `${JSON.stringify({ manifest: reader.manifest, verify: reader.verify(), events: reader.readEvents() }, null, 2)}\n`,
+    );
+  } else {
+    process.stdout.write(`${formatInspectText(reader)}\n`);
+  }
+  return 0;
+}
+
+function buildRecipeInput(flags) {
+  const intervene = strFlag(flags.intervene);
+  const policyPath = strFlag(flags.policy);
+  const policyCmd = strFlag(flags["policy-cmd"]);
+  if (intervene) return intervene;
+  if (policyCmd) {
+    return {
+      name: `policy-cmd:${policyCmd.slice(0, 48)}`,
+      interventions: [{ type: "swap_policy", policyCmd }],
+    };
+  }
+  if (policyPath) {
+    return {
+      name: `policy:${policyPath}`,
+      interventions: [{ type: "swap_policy", policyPath: resolve(policyPath) }],
+    };
+  }
+  return null;
+}
+
+function cmdReplay({ args, flags }) {
+  const dir = strFlag(flags.cassette) ?? args[0];
+  if (!dir) throw new Error("replay requires --cassette <dir>.");
+  const reader = new CassetteReader(dir);
+  const recipeInput = buildRecipeInput(flags);
+  const report = runCounterfactualReplay(reader, recipeInput);
+  const format = strFlag(flags.format) ?? "text";
+
+  if (format === "json") process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  else if (format === "markdown") process.stdout.write(`${formatReplayMarkdown(report)}\n`);
+  else process.stdout.write(`${formatReplayText(report)}\n`);
+
+  if (!report.ok) return 2;
+  if (flags["fail-on-divergence"] && report.diverged) return 3;
+  return 0;
+}
+
+async function cmdReplayMcp({ args, flags }) {
+  const dir = strFlag(flags.cassette) ?? args[0];
+  if (!dir) throw new Error("replay-mcp requires --cassette <dir>.");
+  const reader = new CassetteReader(dir);
+  await runReplayMcpServer(reader, {
+    mode: strFlag(flags.mode) ?? "strict",
+    intervene: strFlag(flags.intervene),
+  });
+  return 0;
+}
+
+async function cmdReplayLlm({ args, flags }) {
+  const dir = strFlag(flags.cassette) ?? args[0];
+  if (!dir) throw new Error("replay-llm requires --cassette <dir>.");
+  const reader = new CassetteReader(dir);
+  const server = await startReplayLlmServer(reader, {
+    port: flags.port !== undefined ? Number(flags.port) : 0,
+    host: strFlag(flags.host) ?? "127.0.0.1",
+    mode: strFlag(flags.mode) ?? "fifo",
+  });
+  process.stdout.write(`${server.url}\n`);
+  await waitForSignal();
+  await server.close();
+  return 0;
+}
+
+function cmdDiff({ args, flags }) {
+  const [dirA, dirB] = args;
+  if (!dirA || !dirB) throw new Error("diff requires <runA> <runB>.");
+  const readerA = new CassetteReader(dirA);
+  const readerB = new CassetteReader(dirB);
+  const diff = diffCassettes(readerA, readerB);
+  const format = strFlag(flags.format) ?? "text";
+
+  if (format === "json") process.stdout.write(`${JSON.stringify(diff, null, 2)}\n`);
+  else if (format === "markdown") process.stdout.write(`${formatDiffMarkdown(diff)}\n`);
+  else process.stdout.write(`${formatDiffText(diff)}\n`);
+
+  if (!diff.ok) return 2;
+  if (flags["fail-on-diff"] && !diff.identical) return 3;
+  return 0;
+}
+
+function cmdReport({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("report requires <cassette>.");
+  const reader = new CassetteReader(dir);
+  const recipeInput = buildRecipeInput(flags);
+  const replayReport = recipeInput ? runCounterfactualReplay(reader, recipeInput) : null;
+  const html = renderHtmlReport(reader, replayReport);
+  const outPath = resolve(strFlag(flags.out) ?? join(reader.dir, "report.html"));
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, html, "utf8");
+  process.stdout.write(`${outPath}\n`);
+  return 0;
+}
+
+function cmdExportTooldrift({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("export-tooldrift requires <cassette>.");
+  const reader = new CassetteReader(dir);
+  let which = strFlag(flags.which) ?? "last";
+  if (/^\d+$/.test(which)) which = Number(which);
+  const snap = exportTooldriftSnapshot(reader, { which });
+  const json = `${JSON.stringify(snap, null, 2)}\n`;
+  if (flags.out) {
+    const outPath = resolve(strFlag(flags.out));
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, json, "utf8");
+    process.stderr.write(`[blackbox] exported tooldrift snapshot -> ${outPath}\n`);
+  } else {
+    process.stdout.write(json);
+  }
+  return 0;
+}
+
+function cmdExportToolwall({ args, flags }) {
+  const dir = args[0] ?? strFlag(flags.cassette);
+  if (!dir) throw new Error("export-toolwall requires <cassette>.");
+  const reader = new CassetteReader(dir);
+  const exported = exportToolwallLog(reader);
+  if (flags.out) {
+    const outPath = resolve(strFlag(flags.out));
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, exported.jsonl, "utf8");
+    process.stderr.write(`[blackbox] exported ${exported.count} toolwall decision record(s) -> ${outPath}\n`);
+  } else {
+    process.stdout.write(exported.jsonl);
+  }
+  return 0;
+}
+
+function cmdList({ flags }) {
+  const root = strFlag(flags.root) ?? join(process.cwd(), ".blackbox", "runs");
+  const runs = listCassettes(root);
+  if (runs.length === 0) {
+    process.stdout.write(`No cassettes found in ${root}\n`);
+    return 0;
+  }
+  for (const r of runs) {
+    const m = r.manifest;
+    process.stdout.write(
+      `${m.runId}  [${m.mode}]  ${m.eventCount} events  root:${String(m.rootHash).slice(0, 12)}  ${m.startedAt}\n`,
+    );
+  }
+  return 0;
+}
+
+function strFlag(v) {
+  return typeof v === "string" ? v : undefined;
+}
+
+function waitForSignal() {
+  return new Promise((resolveDone) => {
+    const handler = () => {
+      process.off("SIGINT", handler);
+      process.off("SIGTERM", handler);
+      resolveDone();
+    };
+    process.on("SIGINT", handler);
+    process.on("SIGTERM", handler);
+  });
+}

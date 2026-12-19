@@ -1,0 +1,5 @@
+node_modules/
+.blackbox/
+tmp/
+*.log
+.DS_Store
