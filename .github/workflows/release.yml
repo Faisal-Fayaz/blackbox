@@ -58,7 +58,7 @@ jobs:
 
       - name: Publish to npm via Trusted Publishing (OIDC)
         if: steps.check.outputs.published != 'true'
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --loglevel=verbose
 
       - name: Create GitHub Release
         if: github.event_name == 'push'
