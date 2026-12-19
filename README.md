@@ -9,7 +9,11 @@
 
 `blackbox` is a zero-dependency flight recorder and counterfactual replay harness for AI agents (`node >= 22`). It captures MCP stdio & Streamable HTTP traffic, OpenAI/Anthropic HTTP + SSE traffic, hook events, and git-aware workspace mutations into tamper-evident, content-addressed cassettes — then lets you restore past workspace states, fork-and-resume live against isolated sandboxes, trace indirect prompt-injection taint lineage, shrink failing sessions, and gate CI.
 
-![blackbox counterfactual timeline](docs/timeline.svg)
+![blackbox demo](docs/demo.gif)
+
+## Interactive HTML timeline
+
+![blackbox flight recorder HTML report](docs/report.png)
 
 ## Install
 
@@ -63,7 +67,22 @@ Policy logs tell you *what was called*. They don't preserve *what the server ret
 | [`toolwall`](https://github.com/Faisal-Fayaz/toolwall) | Runtime gate | Should this specific tool call + arguments be allowed? (`--policy-cmd` / `export-toolwall`) |
 | **`blackbox`** | Post-run & CI | What actually happened, where did it diverge, and did untrusted bytes leak into a sink? |
 
+## Real-world dogfood (`cartograph` Rust MCP server)
+
+Recorded directly through `blackbox record-mcp` wrapping the real [`cartograph`](https://github.com/Faisal-Fayaz/cartograph) binary (`7` tools, `repo_map` `82.2 ms`, `file_outline` `1.3 ms`, `search_code` `4.0 ms`), verified (`12` events, root `fb457869506d`), exported with `blackbox export-tooldrift`, and checked live by `tooldrift check --baseline`:
+
+```text
+Baseline:  cartograph-baseline.json  (surface e91abd3c8c56, content d560ca0fbaa2)
+Current:   cartograph mcp --root /home/faisal/projects/blackbox  (surface e91abd3c8c56, content d560ca0fbaa2)
+Tools:     7 -> 7 (+0 added, -0 removed, 0 renamed, 0 changed)
+Verdict:   CLEAN — no differences between the two surfaces.
+```
+
+Dogfooding also surfaced a taint-heuristic improvement: `src/taint.js` now respects explicit `annotations.openWorldHint: false` so local read-only search tools declaring closed-world hints aren't treated as untrusted open-world sources.
+
 ## Flagship case study (from `npm run demo`)
+
+![blackbox counterfactual timeline](docs/timeline.svg)
 
 An agent fetches issue `#42`, modifies `config/auth.json` from `"strict"` to `"permissive"`, and runs a check. Running counterfactual replay with `fixtures/demo-intervention.json` (`replace_tool_result` + `swap_policy`):
 

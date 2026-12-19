@@ -170,7 +170,7 @@ export function analyzeTaint(reader, options = {}) {
     const isSource =
       sourceTools.has(toolName) ||
       ev.annotations?.openWorldHint === true ||
-      sourceRe.test(toolName);
+      (ev.annotations?.openWorldHint !== false && sourceRe.test(toolName));
 
     // Register either a primary untrusted source OR a multi-hop carrier.
     if (!ev.isError && rawResult.length > 0 && isSource) {

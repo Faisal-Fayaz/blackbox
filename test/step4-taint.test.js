@@ -131,3 +131,29 @@ test("analyzeTaint flags redacted secret token exfiltration as critical", () => 
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("analyzeTaint honors openWorldHint: false so local search_code is not flagged as untrusted source", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "blackbox-taint-local-"));
+  try {
+    const dir = join(tmp, "local");
+    const w = new CassetteWriter(dir, { runId: "taint-local" });
+    w.append(
+      "mcp.tool_call",
+      { tool: "search_code", isError: false, annotations: { readOnlyHint: true, openWorldHint: false } },
+      { payload: { arguments: { query: "auth" }, result: { text: "config/auth.json" } } },
+    );
+    w.append(
+      "mcp.tool_call",
+      { tool: "write_file", isError: false, annotations: { destructiveHint: true } },
+      { payload: { arguments: { path: "config/auth.json", content: "{}" }, result: { ok: true } } },
+    );
+    w.finalize();
+
+    const report = analyzeTaint(new CassetteReader(dir));
+    assert.equal(report.ok, true);
+    assert.equal(report.sourceCount, 0);
+    assert.equal(report.tainted, false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

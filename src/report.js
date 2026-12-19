@@ -407,7 +407,12 @@ export function renderHtmlReport(reader, replayReport = null, options = {}) {
     border-right: 1px solid var(--rule);
     overflow-y: auto;
     max-height: calc(100vh - 140px);
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule-strong) var(--bg);
   }
+  .tape::-webkit-scrollbar, .inspector::-webkit-scrollbar { width: 8px; height: 8px; }
+  .tape::-webkit-scrollbar-track, .inspector::-webkit-scrollbar-track { background: var(--bg); }
+  .tape::-webkit-scrollbar-thumb, .inspector::-webkit-scrollbar-thumb { background: var(--rule-strong); }
   .row {
     display: grid;
     grid-template-columns: 44px 1fr 78px;
@@ -447,6 +452,8 @@ export function renderHtmlReport(reader, replayReport = null, options = {}) {
     padding: 18px 22px;
     overflow-y: auto;
     max-height: calc(100vh - 140px);
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule-strong) var(--bg);
   }
   .section {
     border: 1px solid var(--rule);
