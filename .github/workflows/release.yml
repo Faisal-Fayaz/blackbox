@@ -4,10 +4,15 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch: {}
 
 permissions:
   contents: write
   id-token: write
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -17,9 +22,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing requires a recent npm CLI and must not have a dummy
+      # NODE_AUTH_TOKEN / _authToken injected by setup-node's registry-url.
+      - name: Upgrade npm CLI
+        run: npm install -g npm@latest
 
       - name: Verify tag matches package.json version
+        if: github.event_name == 'push'
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           PKG="$(node -p 'require("./package.json").version')"
@@ -34,10 +44,24 @@ jobs:
           npm run demo
           node bin/blackbox.js scorecard --format markdown
 
+      - name: Check whether this version is already on npm
+        id: check
+        shell: bash
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          if npm view "blackbox-agent@$VERSION" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::blackbox-agent@$VERSION is already published — skipping npm publish."
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish to npm via Trusted Publishing (OIDC)
+        if: steps.check.outputs.published != 'true'
         run: npm publish --provenance --access public
 
       - name: Create GitHub Release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
