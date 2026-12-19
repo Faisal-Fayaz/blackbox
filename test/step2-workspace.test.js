@@ -35,6 +35,15 @@ test("git-aware snapshot honors .gitignore and statCache skips unchanged files",
     // Second snapshot with no edits hits statCache for all files.
     const s2 = captureWorkspaceSnapshot(ws, writer, { statCache });
     assert.equal(s2.cacheHits, s1.fileCount);
+
+    // Subdirectory ignored by parent .gitignore falls back to walk instead of returning 0 files.
+    const nestedIgnored = join(ws, "ignored_dir", "sandbox");
+    mkdirSync(nestedIgnored, { recursive: true });
+    writeFileSync(join(nestedIgnored, "auth.json"), '{"mode":"strict"}\n', "utf8");
+    const sNested = captureWorkspaceSnapshot(nestedIgnored, writer);
+    assert.equal(sNested.source, "walk");
+    assert.ok(sNested.files["auth.json"]);
+
     writer.finalize();
   } finally {
     rmSync(tmp, { recursive: true, force: true });

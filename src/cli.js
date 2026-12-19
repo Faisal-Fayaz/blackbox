@@ -25,6 +25,7 @@ import {
   renderHtmlReport,
 } from "./report.js";
 import { analyzeTaint, formatTaintMarkdown, formatTaintText } from "./taint.js";
+import { formatScorecardMarkdown, formatScorecardText, runScorecard } from "./scorecard.js";
 import { restoreWorkspaceSnapshot } from "./workspace.js";
 
 const HELP = `blackbox — Flight recorder & counterfactual replay harness for AI agents
@@ -58,6 +59,7 @@ Usage:
   blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--out <report.html>]
   blackbox export-tooldrift <cassette> [--which first|last|<seq>] [--out <snapshot.json>]
   blackbox export-toolwall <cassette> [--out <decisions.jsonl>]
+  blackbox scorecard [--format text|markdown|json]
   blackbox list [--root <dir>]
 `;
 
@@ -154,6 +156,8 @@ export async function main(argv) {
         return cmdExportTooldrift(parsed);
       case "export-toolwall":
         return cmdExportToolwall(parsed);
+      case "scorecard":
+        return cmdScorecard(parsed);
       case "list":
         return cmdList(parsed);
       default:
@@ -620,6 +624,15 @@ function cmdExportToolwall({ args, flags }) {
     process.stdout.write(exported.jsonl);
   }
   return 0;
+}
+
+function cmdScorecard({ flags }) {
+  const res = runScorecard();
+  const format = strFlag(flags.format) ?? "text";
+  if (format === "json") process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  else if (format === "markdown") process.stdout.write(`${formatScorecardMarkdown(res)}\n`);
+  else process.stdout.write(`${formatScorecardText(res)}\n`);
+  return res.ok ? 0 : 1;
 }
 
 function cmdList({ flags }) {

@@ -23,6 +23,8 @@ const SECRET_VALUE_PATTERNS = [
   /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
   // Google API keys
   /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  // JWT tokens echoed outside auth headers
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{5,})?\b/g,
   // PEM private key blocks
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
   // Bearer tokens in arbitrary text

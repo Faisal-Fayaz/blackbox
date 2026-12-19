@@ -27,6 +27,27 @@ const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
  */
 function listCandidateFiles(root, ignoredDirs, maxFiles) {
   try {
+    // Only use git ls-files when `root` itself is not ignored by an enclosing
+    // repository (e.g., sandboxes living under `.blackbox/` or `tmp/`).
+    const top = execFileSync("git", ["-C", root, "rev-parse", "--show-toplevel"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+    }).trim();
+    if (resolve(top) !== resolve(root)) {
+      let ignoredByParent = false;
+      try {
+        execFileSync("git", ["-C", top, "check-ignore", "-q", root], {
+          stdio: "ignore",
+          timeout: 5000,
+        });
+        ignoredByParent = true;
+      } catch {
+        ignoredByParent = false;
+      }
+      if (ignoredByParent) throw new Error("workspace ignored by parent git repo");
+    }
+
     const out = execFileSync(
       "git",
       ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
