@@ -875,7 +875,7 @@ function cmdPack({ args, flags }) {
   if (!out) throw new Error("pack requires --out <bundle.bbx.gz>.");
   const res = packCassette(dir, out, { scrubBodies: Boolean(flags["scrub-bodies"]) });
   process.stdout.write(
-    `Packed ${res.eventCount} events / ${res.blobCount} blob(s) (${res.bytes} bytes${res.scrubbedBodies ? ", scrubbed" : ""}) -> ${res.outPath}\n`,
+    `Packed ${res.eventCount} events / ${res.blobCount} blob(s) (${res.bytes} bytes${res.scrubbedBodies ? ", scrubbed" : ""}${res.signed ? ", signed" : ""}) -> ${res.outPath}\n`,
   );
   return 0;
 }
@@ -887,7 +887,7 @@ function cmdUnpack({ args, flags }) {
   if (!out) throw new Error("unpack requires --out <dir>.");
   const res = unpackCassette(bundlePath, out, { force: Boolean(flags.force) });
   process.stdout.write(
-    `Unpacked ${res.eventCount} events / ${res.blobCount} blob(s) (verified, root ${res.rootHash.slice(0, 12)}) -> ${res.dir}\n`,
+    `Unpacked ${res.eventCount} events / ${res.blobCount} blob(s) (verified${res.signed ? ", signed" : ""}, root ${res.rootHash.slice(0, 12)}) -> ${res.dir}\n`,
   );
   return 0;
 }

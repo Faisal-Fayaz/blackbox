@@ -1,5 +1,9 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { shortHash, truncatePreview } from "./canonical.js";
 import { estimateRunCost, formatUsd } from "./cost.js";
+import { SIGNATURE_FILE } from "./signing.js";
 import { analyzeTaint } from "./taint.js";
 import { diffWorkspaceSnapshots, formatUnifiedDiff } from "./workspace.js";
 
@@ -261,10 +265,32 @@ export function renderHtmlReport(reader, replayReport = null, options = {}) {
     ...enrichedEvents.map((e) => (typeof e.durationMs === "number" ? e.durationMs : 0)),
   );
 
+  const cost = estimateRunCost(reader, options.priceTable);
+  let signatureSummary = null;
+  const sigPath = join(reader.dir, SIGNATURE_FILE);
+  if (existsSync(sigPath)) {
+    try {
+      const sigDoc = JSON.parse(readFileSync(sigPath, "utf8"));
+      signatureSummary = {
+        algorithm: sigDoc.algorithm ?? "ed25519",
+        publicKeyFingerprint: sigDoc.publicKeyFingerprint ?? null,
+        signedAt: sigDoc.signedAt ?? null,
+        matchesRoot:
+          sigDoc.rootHash === verify.rootHash &&
+          sigDoc.eventCount === verify.eventCount &&
+          sigDoc.runId === reader.manifest.runId,
+      };
+    } catch {
+      signatureSummary = { algorithm: "invalid", publicKeyFingerprint: null, signedAt: null, matchesRoot: false };
+    }
+  }
+
   const reportData = {
     manifest: reader.manifest,
     verify,
     maxDuration,
+    costSummary: cost.estimatedCostUsd !== null ? { ...cost, formatted: formatUsd(cost.estimatedCostUsd) } : null,
+    signatureSummary,
     taintSummary: taintReport && taintReport.ok ? taintReport : null,
     branchDiff: branchDiff && branchDiff.ok ? branchDiff : null,
     replaySummary: replayReport
@@ -537,12 +563,24 @@ document.getElementById("run-id").textContent =
   DATA.manifest.runId + " · " + DATA.manifest.mode + " · root " + DATA.verify.rootHash.slice(0, 12);
 
 const metricsEl = document.getElementById("metrics");
-metricsEl.innerHTML = [
+const metricItems = [
   ["chain", DATA.verify.ok ? "VERIFIED" : "TAMPERED"],
   ["events", DATA.manifest.eventCount],
   ["blobs", DATA.manifest.blobs],
   ["redacted", DATA.manifest.redactions],
-].map(([k, v]) => "<span>" + k + "<strong>" + esc(String(v)) + "</strong></span>").join("");
+];
+if (DATA.costSummary) {
+  metricItems.push(["cost", DATA.costSummary.formatted]);
+}
+if (DATA.signatureSummary) {
+  const sigLabel = DATA.signatureSummary.matchesRoot
+    ? "SIGNED " + (DATA.signatureSummary.publicKeyFingerprint || "")
+    : "SIG STALE";
+  metricItems.push(["sig", sigLabel.trim()]);
+}
+metricsEl.innerHTML = metricItems
+  .map(([k, v]) => "<span>" + k + "<strong>" + esc(String(v)) + "</strong></span>")
+  .join("");
 
 if (DATA.replaySummary && DATA.replaySummary.ok) {
   const rs = DATA.replaySummary;
@@ -566,8 +604,9 @@ if (DATA.taintSummary && DATA.taintSummary.tainted) {
   tb.style.display = "flex";
   const chips = ts.findings.slice(0, 6).map((f) => {
     const cls = f.severity === "critical" || f.severity === "high" ? "errored" : "modified";
+    const owasp = Array.isArray(f.owasp) && f.owasp.length ? " [" + f.owasp.join(",") + "]" : "";
     return '<span class="badge ' + cls + '" style="cursor:pointer" data-jump="' + f.sinkSeq + '">' +
-      esc(f.severity + ": " + f.sourceTool + "#" + f.sourceSeq + (f.viaLlmSeq !== null ? " -> llm#" + f.viaLlmSeq : "") + " -> " + f.sinkTool + "#" + f.sinkSeq) +
+      esc(f.severity + owasp + ": " + f.sourceTool + "#" + f.sourceSeq + (f.viaLlmSeq !== null ? " -> llm#" + f.viaLlmSeq : "") + " -> " + f.sinkTool + "#" + f.sinkSeq) +
       "</span>";
   }).join(" ");
   tb.innerHTML = '<span class="badge errored">TAINT ' + ts.findingCount + "</span> " + chips;

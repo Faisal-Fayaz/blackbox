@@ -41,7 +41,7 @@ blackbox setup                          # Check environment & show MCP/hook setu
 From source:
 
 ```bash
-npm test          # 47 tests, zero install required
+npm test          # 50 tests, zero install required
 npm run demo      # records MCP session, runs replay, writes report.html + docs/timeline.svg
 npm run scorecard # executes the frozen 42-case benchmark scorecard v3
 ```

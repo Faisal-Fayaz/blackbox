@@ -2,6 +2,12 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.6.1 — 2026-12-20
+
+- Preserved `signature.json` across `pack`/`unpack` `.bbx.gz` bundles (`src/bundle.js`) while omitting stale signatures on `--scrub-bodies` re-chaining; updated `pack`/`unpack` CLI summaries to note signed bundles.
+- Surfaced estimated USD cost, Ed25519 signature status/fingerprint (`SIGNED <fp>` / `SIG STALE`), and OWASP MCP tags (`MCP01`/`MCP03`/`MCP05`/`MCP06`) on taint banner chips in `report.html` (`src/report.js`).
+- Added `test/step13-v061.test.js`, including an end-to-end composite `action.yml` smoke test (`verify --pubkey`, `check` + `sarif-out` + `md-out`, `md`, and `replay`).
+
 ## 0.6.0 — 2026-12-19
 
 - Centralized version reporting (`src/version.js`) reading from `package.json` across ATIF, OTLP, SARIF, and `blackbox mcp`.

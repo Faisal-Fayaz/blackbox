@@ -4,6 +4,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 
 import { canonicalJson, sha256, sha256Json } from "./canonical.js";
 import { CassetteReader, CassetteWriter, stripShaPrefix } from "./cassette.js";
+import { SIGNATURE_FILE } from "./signing.js";
 
 export const BUNDLE_FORMAT = "blackbox-bundle-v1";
 
@@ -107,6 +108,18 @@ export function packCassette(cassetteDir, outPath, options = {}) {
     walk(events);
   }
 
+  let signature = null;
+  if (!scrubBodies) {
+    const sigPath = join(reader.dir, SIGNATURE_FILE);
+    if (existsSync(sigPath)) {
+      try {
+        signature = JSON.parse(readFileSync(sigPath, "utf8"));
+      } catch {
+        signature = null;
+      }
+    }
+  }
+
   const bundle = {
     format: BUNDLE_FORMAT,
     packedAt: new Date().toISOString(),
@@ -114,6 +127,7 @@ export function packCassette(cassetteDir, outPath, options = {}) {
     manifest,
     events,
     blobs,
+    ...(signature ? { signature } : {}),
   };
 
   const raw = Buffer.from(JSON.stringify(bundle), "utf8");
@@ -129,6 +143,7 @@ export function packCassette(cassetteDir, outPath, options = {}) {
     eventCount: events.length,
     blobCount: Object.keys(blobs).length,
     scrubbedBodies: Boolean(scrubBodies),
+    signed: Boolean(signature),
     rootHash: manifest.rootHash,
   };
 }
@@ -195,6 +210,10 @@ export function unpackCassette(bundlePath, outDir, options = {}) {
   const tape = (bundle.events ?? []).map((ev) => canonicalJson(ev)).join("\n");
   writeFileSync(join(dest, "tape.jsonl"), tape.length > 0 ? `${tape}\n` : "", { mode: 0o600 });
   writeFileSync(join(dest, "manifest.json"), `${JSON.stringify(bundle.manifest, null, 2)}\n`, { mode: 0o600 });
+  const hasSig = Boolean(bundle.signature && typeof bundle.signature === "object" && !bundle.scrubbedBodies);
+  if (hasSig) {
+    writeFileSync(join(dest, SIGNATURE_FILE), `${JSON.stringify(bundle.signature, null, 2)}\n`, { mode: 0o600 });
+  }
 
   const reader = new CassetteReader(dest);
   const verify = reader.verify();
@@ -207,6 +226,7 @@ export function unpackCassette(bundlePath, outDir, options = {}) {
     eventCount: verify.eventCount,
     blobCount: Object.keys(bundle.blobs ?? {}).length,
     scrubbedBodies: Boolean(bundle.scrubbedBodies),
+    signed: hasSig,
     rootHash: verify.rootHash,
   };
 }
