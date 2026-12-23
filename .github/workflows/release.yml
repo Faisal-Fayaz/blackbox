@@ -38,18 +38,26 @@ jobs:
             exit 1
           fi
 
-      - name: Run tests and frozen scorecard
+      - name: Run tests, frozen scorecard, and eval suite
         run: |
           npm test
           npm run test:package
           npm run demo
           node bin/blackbox.js scorecard --format markdown
+          node bin/blackbox.js eval-suite --format markdown
 
       - name: Check whether this version is already on npm
         id: check
         shell: bash
         run: |
           VERSION="$(node -p 'require("./package.json").version')"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "dist-tag=next" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dist-tag=latest" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
           if npm view "blackbox-agent@$VERSION" version >/dev/null 2>&1; then
             echo "published=true" >> "$GITHUB_OUTPUT"
             echo "::notice::blackbox-agent@$VERSION is already published — skipping npm publish."
@@ -59,13 +67,18 @@ jobs:
 
       - name: Publish to npm via Trusted Publishing (OIDC)
         if: steps.check.outputs.published != 'true'
-        run: npm publish --provenance --access public --loglevel=verbose
+        env:
+          DIST_TAG: ${{ steps.check.outputs.dist-tag }}
+        run: npm publish --provenance --access public --tag "$DIST_TAG" --loglevel=verbose
 
       - name: Create GitHub Release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ steps.check.outputs.prerelease }}
         run: |
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+            extra=()
+            if [[ "$IS_PRERELEASE" == "true" ]]; then extra+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${extra[@]}"
           fi
