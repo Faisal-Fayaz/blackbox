@@ -30,6 +30,8 @@ export const BLACKBOX_COMMANDS = [
   "diff",
   "taint",
   "assert",
+  "generate-check",
+  "regress",
   "shrink",
   "pack",
   "unpack",

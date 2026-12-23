@@ -69,3 +69,40 @@ jobs:
           assert.equal(results[0].ruleId, "blackbox/check/policy");
           assert.match(results[0].message.text, /write_file#8 .*deny-config-write/);
           NODE
+      - name: Dogfood fresh regression check (fixed passes)
+        uses: ./
+        with:
+          mode: regress
+          case: fixtures/cases/retry-auth-guard
+          runner: node
+          runner-args: '["fixtures/cases/retry-auth-guard/runners/retry-server.mjs","--impl","fixed"]'
+          md-out: regress-fixed.md
+          sarif-out: regress-fixed.sarif
+      - name: Dogfood fresh regression check (broken fails)
+        id: regress_broken
+        uses: ./
+        continue-on-error: true
+        with:
+          mode: regress
+          case: fixtures/cases/retry-auth-guard
+          runner: node
+          runner-args: '["fixtures/cases/retry-auth-guard/runners/retry-server.mjs","--impl","broken"]'
+          md-out: regress-broken.md
+          sarif-out: regress-broken.sarif
+      - name: Confirm fresh regression failure and summary
+        env:
+          OUTCOME: ${{ steps.regress_broken.outcome }}
+          SARIF: ${{ steps.regress_broken.outputs.sarif-file }}
+          MARKDOWN: ${{ steps.regress_broken.outputs.md-file }}
+        run: |
+          test "$OUTCOME" = failure
+          grep -q "executedFresh: true" "$MARKDOWN"
+          grep -q "config/auth.json" "$MARKDOWN"
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          import assert from "node:assert/strict";
+          const run = JSON.parse(readFileSync(process.env.SARIF, "utf8")).runs[0];
+          assert.equal(run.properties.executionMode, "regression");
+          assert.equal(run.properties.executedFresh, true);
+          assert.ok(run.results.some(r => r.ruleId === "blackbox/check/noWorkspaceChangesMatching"));
+          NODE

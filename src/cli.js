@@ -6,6 +6,7 @@ import { evaluateAssertions, formatAssertionsText, shrinkCassette } from "./asse
 import { formatBenchMarkdown, formatBenchText, runBench } from "./bench.js";
 import { packCassette, unpackCassette } from "./bundle.js";
 import { CassetteReader, listCassettes } from "./cassette.js";
+import { formatGeneratedCheckText, generateCheckSpec, writeGeneratedCheck } from "./check-gen.js";
 import { checkInputs } from "./check-inputs.js";
 import { generateCompletions } from "./completions.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
@@ -22,6 +23,7 @@ import { startMcpHttpRecorder } from "./mcp-http-recorder.js";
 import { recordMcpStdio } from "./mcp-recorder.js";
 import { runBlackboxMcpServer } from "./mcp-server.js";
 import { exportOtelOtlp, pushOtelOtlp } from "./otel.js";
+import { formatRegressionMarkdown, formatRegressionText, runRegressionCase } from "./regression.js";
 import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
 import { runReplayMcpServer, startReplayLlmServer } from "./replay-servers.js";
 import { classifyJsonFile, defaultRunsRoot, resolveRunRef } from "./resolve-run.js";
@@ -86,6 +88,8 @@ Advanced commands:
   blackbox taint [run] [--format text|markdown|json|sarif] [--min-severity medium|high|critical] [--fail-on-taint]
   blackbox check [run] [--policy <file> | --policy-cmd <trusted-cmd>] [--spec <file>] [--format text|json|sarif]
   blackbox assert [run] --spec <assertions.json> [--format text|json|sarif]
+  blackbox generate-check [run] [--seq <n>] [--path <rel>] [--rule workspace|error|tool|taint] [--require-tool <t>] [--require-change <p>] [--out <spec.json>] [--force] [--allow-draft] [--format text|json]
+  blackbox regress <caseDir> [--format text|markdown|json|sarif] [--sarif-out <file>] [--md-out <file>] [--live] [--keep-run] [--out-cassette <dir>] -- <runner-cmd> [args...]
   blackbox shrink [run] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--out <dir>]
   blackbox pack [run] --out <bundle.bbx.gz> [--scrub-bodies]
   blackbox unpack <bundle.bbx.gz> --out <dir> [--force]
@@ -111,9 +115,9 @@ export function parseArgs(argv) {
   const positionals = [];
   const flags = Object.create(null);
   const setFlag = (key, val) => {
-    if (key === "header") {
-      if (!Array.isArray(flags.header)) flags.header = [];
-      flags.header.push(val);
+    if (["header", "require-tool", "require-change"].includes(key)) {
+      if (!Array.isArray(flags[key])) flags[key] = [];
+      flags[key].push(val);
     } else {
       if (Object.hasOwn(flags, key)) throw new Error("Duplicate option --" + key);
       flags[key] = val;
@@ -128,7 +132,7 @@ export function parseArgs(argv) {
       } else {
         const key = tok.slice(2);
         const next = head[i + 1];
-        if (["fail-on-taint", "fail-on-divergence", "fail-on-diff", "launch", "md", "html", "preview", "redact-pii", "no-redact"].includes(key)) {
+        if (["fail-on-taint", "fail-on-divergence", "fail-on-diff", "launch", "md", "html", "preview", "redact-pii", "no-redact", "force", "allow-draft", "live", "keep-run"].includes(key)) {
           setFlag(key, true);
         } else if (next !== undefined && !next.startsWith("--")) {
           setFlag(key, next);
@@ -149,6 +153,8 @@ export function parseArgs(argv) {
 const gateFormats = {
   check: ["text", "json", "sarif"],
   assert: ["text", "json", "sarif"],
+  "generate-check": ["text", "json"],
+  regress: ["text", "markdown", "json", "sarif"],
   verify: ["text"],
   taint: ["text", "markdown", "json", "sarif"],
   replay: ["text", "markdown", "json"],
@@ -156,6 +162,8 @@ const gateFormats = {
 const gateOptions = {
   check: ["spec", "policy", "policy-cmd"],
   assert: ["spec"],
+  "generate-check": ["seq", "path", "rule", "min-severity", "require-tool", "require-change", "out", "force", "allow-draft"],
+  regress: ["sarif-out", "md-out", "live", "keep-run", "out-cassette"],
   verify: ["pubkey"],
   taint: ["min-severity", "fail-on-taint"],
   replay: ["policy", "policy-cmd", "intervene", "fail-on-divergence"],
@@ -190,6 +198,14 @@ function validateGate({ command, flags, args, rest }) {
   if (flags.format && !gateFormats[command].includes(flags.format)) throw new Error("Unsupported " + command + " format: " + flags.format);
   if (flags["min-severity"] !== undefined && !["medium", "high", "critical"].includes(flags["min-severity"])) {
     throw new Error("--min-severity must be medium, high or critical.");
+  }
+  if (command === "regress") {
+    if (args.length !== 1) throw new Error("regress requires <caseDir> and a trusted runner after `--`.");
+    if (!rest.length) throw new Error("regress requires a trusted runner command after `--`.");
+    if (flags["sarif-out"] && flags.format && flags.format !== "sarif") {
+      throw new Error("--sarif-out conflicts with --format " + flags.format + ".");
+    }
+    return;
   }
   const count = (flags.cassette ? 0 : 1) + (["check", "replay"].includes(command) ? 1 : 0);
   if (args.length > count || rest.length) throw new Error("Unexpected extra arguments to " + command);
@@ -268,6 +284,10 @@ export async function main(argv) {
         return cmdTaint(parsed);
       case "assert":
         return cmdAssert(parsed);
+      case "generate-check":
+        return cmdGenerateCheck(parsed);
+      case "regress":
+        return await cmdRegress(parsed);
       case "shrink":
         return cmdShrink(parsed);
       case "pack":
@@ -979,6 +999,71 @@ function cmdAssert({ args, flags }) {
   const spec = strFlag(flags.spec);
   if (!spec) throw new Error("assert requires --spec <assertions.json>.");
   return printChecks(evaluateAssertions(reader, spec), flags.format);
+}
+
+function cmdGenerateCheck({ args, flags }) {
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const res = generateCheckSpec(reader, {
+    seq: strFlag(flags.seq),
+    path: strFlag(flags.path),
+    rule: strFlag(flags.rule),
+    minSeverity: strFlag(flags["min-severity"]),
+    requireTools: flags["require-tool"],
+    requireChanges: flags["require-change"],
+  });
+  let outPath = null;
+  if (flags.out && res.status !== "integrity_failed") {
+    outPath = writeGeneratedCheck(strFlag(flags.out), res, {
+      force: Boolean(flags.force),
+      allowDraft: Boolean(flags["allow-draft"]),
+    });
+  }
+  const format = strFlag(flags.format) ?? "text";
+  if (format === "json") {
+    process.stdout.write(JSON.stringify({ ...res, ...(outPath ? { outPath } : {}) }, null, 2) + "\n");
+  } else {
+    process.stdout.write(formatGeneratedCheckText(res) + "\n");
+    if (outPath) process.stdout.write(`\nSaved check spec -> ${outPath}\n`);
+  }
+  if (res.status === "integrity_failed") return 2;
+  return res.ok ? 0 : 5;
+}
+
+async function cmdRegress({ args, flags, rest }) {
+  const sarifOut = strFlag(flags["sarif-out"]);
+  const mdOut = strFlag(flags["md-out"]);
+  const res = await runRegressionCase({
+    caseDir: args[0],
+    command: rest[0],
+    args: rest.slice(1),
+    live: Boolean(flags.live),
+    keepRun: Boolean(flags["keep-run"]),
+    outCassette: strFlag(flags["out-cassette"]),
+  });
+  const format = strFlag(flags.format) ?? (sarifOut ? "sarif" : "text");
+  const sarifDoc = (format === "sarif" || sarifOut)
+    ? formatSarif(res.runId, res.findings, {
+        checkResult: { ok: res.ok, checks: res.failures.length ? res.failures : res.checks, investigation: res.investigation },
+        regression: res,
+      })
+    : null;
+  if (sarifOut) {
+    const dest = resolve(sarifOut);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, JSON.stringify(sarifDoc, null, 2) + "\n", "utf8");
+  }
+  if (mdOut) {
+    const dest = resolve(mdOut);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, formatRegressionMarkdown(res) + "\n", "utf8");
+  }
+  if (format === "json") process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  else if (format === "markdown") process.stdout.write(formatRegressionMarkdown(res) + "\n");
+  else if (format === "sarif") process.stdout.write(JSON.stringify(sarifDoc, null, 2) + "\n");
+  else process.stdout.write(formatRegressionText(res) + "\n");
+
+  if (res.status === "integrity_failed") return 2;
+  return res.ok ? 0 : 5;
 }
 
 function cmdShrink({ args, flags }) {

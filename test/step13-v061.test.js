@@ -31,6 +31,9 @@ function runAction(inputs, tmpDir) {
   const defaults = {
     mode: "check",
     cassette: "",
+    case: "",
+    runner: "",
+    "runner-args": "",
     policy: "",
     intervene: "",
     assertions: "",

@@ -1,0 +1,32 @@
+# Copyable pull-request regression workflow template.
+# Replace <PINNED_COMMIT_SHA> with a reviewed full commit SHA from Faisal-Fayaz/blackbox.
+# Keeps full recordings and temporary sandboxes out of published artifacts by default.
+name: agent-regression
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Run fresh agent regression case
+        id: regress
+        uses: Faisal-Fayaz/blackbox@<PINNED_COMMIT_SHA>
+        with:
+          mode: regress
+          case: fixtures/cases/retry-auth-guard
+          runner: node
+          runner-args: '["fixtures/cases/retry-auth-guard/runners/retry-server.mjs","--impl","fixed"]'
+          md-out: regression-summary.md
+          # Optional: add `sarif-out: regression.sarif` and upload with security-events: write
+      - name: Publish concise PR job summary
+        if: always() && hashFiles('regression-summary.md') != ''
+        run: cat regression-summary.md >> "$GITHUB_STEP_SUMMARY"

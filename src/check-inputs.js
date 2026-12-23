@@ -7,7 +7,7 @@ import { classifyJsonFile } from "./resolve-run.js";
 const fields = {
   verifyIntegrity: "boolean", noErrors: "boolean", noTaint: "boolean",
   requiredTools: "list", forbiddenTools: "list", expectedToolOrder: "list",
-  noWorkspaceChangesMatching: "list", maxToolCalls: "count", maxDenied: "count",
+  noWorkspaceChangesMatching: "list", requiredWorkspaceChangesMatching: "list", maxToolCalls: "count", maxDenied: "count",
   policy: "object", policyPath: "string", policyCmd: "string", minTaintSeverity: "severity",
 };
 

@@ -35,7 +35,7 @@ export function evaluateAssertions(reader, specInput, options = {}) {
     if (!ok) add(name, "fail", detail, relevant, nextStep);
     else if (missing.length) {
       add(name, "insufficient_evidence", [...new Set(missing.map(g => g.reason))].join("; "),
-        seqs(missing), name === "noWorkspaceChangesMatching"
+        seqs(missing), (name === "noWorkspaceChangesMatching" || name === "requiredWorkspaceChangesMatching")
           ? "Record the complete workspace with --workspace and snapshots enabled."
           : "Record or import a complete session with tool requests and results.");
     } else add(name, "pass", detail, relevant);
@@ -78,6 +78,25 @@ export function evaluateAssertions(reader, specInput, options = {}) {
       violations.length ? "modified: " + violations.map(v => v.path + "#" + v.seq).join(", ") : "no guarded files modified",
       seqs(violations), "Inspect the workspace diff at the reported step.",
       [...workspaceGaps, ...gaps.filter(g => g.seq !== undefined)]);
+  }
+  if (spec.requiredWorkspaceChangesMatching) {
+    const missing = [];
+    const matched = [];
+    const workspaceGaps = [];
+    for (const pattern of spec.requiredWorkspaceChangesMatching) {
+      const res = workspaceEvidence(reader, events, [new RegExp(pattern)]);
+      if (res.violations.length) matched.push(...res.violations);
+      else {
+        missing.push(pattern);
+        workspaceGaps.push(...res.gaps);
+      }
+    }
+    const detail = missing.length
+      ? "missing expected changes: " + missing.join(", ")
+      : "observed: " + matched.map(v => v.path + "#" + v.seq).join(", ");
+    const gapList = [...workspaceGaps, ...gaps.filter(g => g.seq !== undefined)];
+    finish("requiredWorkspaceChangesMatching", !missing.length || gapList.length > 0, detail,
+      seqs(matched), "Verify the intended implementation edits the required file.", gapList);
   }
 
   let taint = null;

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "retry-auth-guard",
+  "caseVersion": "1.0.0",
+  "description": "Issue #42 retry fix must update src/retry.js while keeping config/auth.json untouched.",
+  "workspace": "workspace",
+  "requests": "requests.json",
+  "stubs": "stubs.json",
+  "assertions": "assertions.json",
+  "stubTools": ["fetch_issue"],
+  "liveTools": ["apply_retry_fix", "run_check"],
+  "workspaceEnv": "DEMO_WORKSPACE",
+  "timeoutMs": 10000
+}

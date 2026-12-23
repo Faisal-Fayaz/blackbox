@@ -1,5 +1,9 @@
 import { diffWorkspaceSnapshots } from "./workspace.js";
 
+export function escapeExactPath(filePath) {
+  return "^" + String(filePath).replace(/[.*+?^$()|[\]\\]/g, "\\$&") + "$";
+}
+
 // An incomplete request is still evidence that a tool was invoked. Count it
 // once, even when the recording also has a response for other requests.
 export function toolEvidence(reader, events) {

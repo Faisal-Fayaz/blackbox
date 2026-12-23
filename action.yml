@@ -4,12 +4,25 @@ author: "Faisal Fayaz"
 
 inputs:
   mode:
-    description: "Command to run: verify | check | taint | assert | replay | md"
+    description: "Command to run: verify | check | regress | taint | assert | replay | md"
     required: false
     default: "check"
   cassette:
-    description: "Path to the blackbox cassette directory"
-    required: true
+    description: "Path to the blackbox cassette directory (not used for regress mode)"
+    required: false
+    default: ""
+  case:
+    description: "Path to the regression case directory (for regress mode)"
+    required: false
+    default: ""
+  runner:
+    description: "Trusted executable to run in regress mode (never read from case.json)"
+    required: false
+    default: ""
+  runner-args:
+    description: "Optional JSON array of arguments passed to runner in regress mode"
+    required: false
+    default: ""
   policy:
     description: "Optional policy JSON file (for check / replay mode)"
     required: false
@@ -27,11 +40,11 @@ inputs:
     required: false
     default: ""
   format:
-    description: "check/assert use text, json or sarif. taint also allows markdown. replay uses text, markdown or json."
+    description: "check/assert use text, json or sarif. regress/taint also allow markdown. replay uses text, markdown or json."
     required: false
     default: ""
   sarif-out:
-    description: "Optional output path to write SARIF 2.1.0 JSON (for check / taint mode)"
+    description: "Optional output path to write SARIF 2.1.0 JSON (for check / regress / taint mode)"
     required: false
     default: ""
   md-out:
@@ -60,6 +73,9 @@ runs:
       env:
         BBX_MODE: ${{ inputs.mode }}
         BBX_CASSETTE: ${{ inputs.cassette }}
+        BBX_CASE: ${{ inputs.case }}
+        BBX_RUNNER: ${{ inputs.runner }}
+        BBX_RUNNER_ARGS: ${{ inputs.runner-args }}
         BBX_POLICY: ${{ inputs.policy }}
         BBX_SPEC: ${{ inputs.assertions }}
         BBX_INTERVENE: ${{ inputs.intervene }}
@@ -72,16 +88,48 @@ runs:
         set -euo pipefail
         fail() { printf 'blackbox: %s\n' "$1" >&2; exit 1; }
         bin="$GITHUB_ACTION_PATH/bin/blackbox.js"
-        [[ -n "$BBX_CASSETTE" ]] || fail "cassette is required"
         for file in "$BBX_SARIF" "$BBX_MD"; do
           [[ "$file" != *$'\n'* && "$file" != *$'\r'* ]] || fail "Invalid output path"
         done
         if [[ -n "$BBX_SARIF" ]]; then
-          [[ "$BBX_MODE" == check || "$BBX_MODE" == taint ]] || fail "sarif-out requires check or taint"
+          [[ "$BBX_MODE" == check || "$BBX_MODE" == taint || "$BBX_MODE" == regress ]] || fail "sarif-out requires check, regress or taint"
           [[ -z "$BBX_FORMAT" || "$BBX_FORMAT" == sarif ]] || fail "sarif-out conflicts with format"
           [[ "$BBX_SARIF" != "$BBX_MD" ]] || fail "Choose distinct report paths"
           BBX_FORMAT=sarif
         fi
+        if [[ "$BBX_MODE" == regress ]]; then
+          [[ -n "$BBX_CASE" ]] || fail "case is required for regress"
+          [[ -n "$BBX_RUNNER" ]] || fail "runner is required for regress"
+          [[ -z "$BBX_CASSETTE" && -z "$BBX_POLICY" && -z "$BBX_SPEC" && -z "$BBX_INTERVENE" && -z "$BBX_PUBKEY" && -z "$BBX_SEVERITY" ]] || fail "Unsupported input for regress"
+          runner_args=()
+          if [[ -n "$BBX_RUNNER_ARGS" ]]; then
+            raw_args=$(mktemp)
+            trap 'rm -f "$raw_args"' EXIT
+            node --input-type=module -e '
+              const raw = JSON.parse(process.env.BBX_RUNNER_ARGS);
+              if (!Array.isArray(raw) || raw.some(x => typeof x !== "string")) process.exit(1);
+              for (const item of raw) process.stdout.write(item + "\0");
+            ' > "$raw_args" || fail "runner-args must be a JSON array of strings"
+            mapfile -d '' -t runner_args < "$raw_args"
+            rm -f "$raw_args"
+          fi
+          args=(regress "$BBX_CASE")
+          if [[ -n "$BBX_FORMAT" ]]; then args+=("--format=$BBX_FORMAT"); fi
+          if [[ -n "$BBX_SARIF" ]]; then args+=("--sarif-out=$BBX_SARIF"); fi
+          if [[ -n "$BBX_MD" ]]; then args+=("--md-out=$BBX_MD"); fi
+          args+=(-- "$BBX_RUNNER" ${runner_args[@]+"${runner_args[@]}"})
+          rc=0
+          node "$bin" "${args[@]}" || rc=$?
+          if [[ -n "$BBX_SARIF" && -s "$BBX_SARIF" ]]; then
+            printf 'sarif-file=%s\n' "$BBX_SARIF" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -n "$BBX_MD" && -s "$BBX_MD" ]]; then
+            printf 'md-file=%s\n' "$BBX_MD" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+        fi
+        [[ -z "$BBX_CASE" && -z "$BBX_RUNNER" && -z "$BBX_RUNNER_ARGS" ]] || fail "case, runner and runner-args require regress"
+        [[ -n "$BBX_CASSETTE" ]] || fail "cassette is required"
         [[ -z "$BBX_SPEC" || "$BBX_MODE" == check || "$BBX_MODE" == assert ]] || fail "assertions requires check or assert"
         [[ -z "$BBX_POLICY" || "$BBX_MODE" == check || "$BBX_MODE" == replay ]] || fail "policy requires check or replay"
         [[ -z "$BBX_INTERVENE" || "$BBX_MODE" == replay ]] || fail "intervene requires replay"

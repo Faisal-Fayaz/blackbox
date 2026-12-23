@@ -2,6 +2,13 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.9.0 — Unreleased
+
+- Added `requiredWorkspaceChangesMatching` to assertion specs (`src/check-inputs.js`, `src/assert-shrink.js`) so negative file guards can be paired with positive proof that an intended fix actually modified the expected file.
+- Added `blackbox generate-check` (`src/check-gen.js`) to propose the narrowest plain-JSON assertion spec from a recorded event or file diff, warn on negative-only guards, reject secret-like values and executable commands, and verify that the guard actually fails on the original recording (returning `insufficient_evidence` or `needs_revision` with exit code `5` instead of saving a misleading check).
+- Added `blackbox regress <caseDir> -- <runner>` (`src/regression.js`) with a strict `schemaVersion: 1` case format (`case.json`, `workspace/`, `stubs.json`, `requests.json`, `assertions.json`). Case files cannot select executables or escape the case directory; offline mode uses fixed stub fixtures and strips ambient credential env vars while executing live/writer tools against a fresh temporary workspace copy. Results distinguish fresh regression runs (`executionMode: "regression"`, `executedFresh: true`) from static audits across text, JSON, Markdown job summaries, and SARIF, and clean up temporary sandboxes and cassettes by default.
+- Added the dogfood fixture case at `fixtures/cases/retry-auth-guard/` (proving `broken -> fixed -> broken` and `noop -> fail` without API keys), extended `action.yml` with `mode: regress` (`case`, `runner`, JSON-array `runner-args`), added dogfood steps to `.github/workflows/ci.yml`, and added a copyable pinned-SHA workflow template at `docs/regression-ci.yml`.
+
 ## 0.8.0 — Unreleased
 
 - Added shared read-only investigation model (`src/investigation.js`) consumed consistently across CLI text/JSON, Markdown summaries, CI SARIF properties, and HTML reports, with explicit `recorded`, `inferred`, and `simulated` basis labels, rule IDs, event references, coverage gaps, and suggested next checks.

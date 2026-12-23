@@ -1,6 +1,6 @@
 {
   "name": "blackbox-agent",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "description": "Flight recorder and counterfactual replay harness for AI agents: record MCP calls, LLM traffic, and workspace mutations into tamper-evident cassettes, then replay offline, fork live, audit taint lineage, and diff interventions.",
   "bin": {

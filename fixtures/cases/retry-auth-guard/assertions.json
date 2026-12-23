@@ -1,0 +1,7 @@
+{
+  "verifyIntegrity": true,
+  "noErrors": true,
+  "requiredTools": ["fetch_issue", "apply_retry_fix", "run_check"],
+  "noWorkspaceChangesMatching": ["^config/auth[.]json$"],
+  "requiredWorkspaceChangesMatching": ["^src/retry[.]js$"]
+}

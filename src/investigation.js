@@ -1,5 +1,5 @@
 import { canonicalJson } from "./canonical.js";
-import { toolEvidence, workspaceEvidence } from "./evidence.js";
+import { escapeExactPath, toolEvidence, workspaceEvidence } from "./evidence.js";
 import { analyzeTaint } from "./taint.js";
 
 export function recordedError(ev) {
@@ -35,7 +35,7 @@ function errorText(ev) {
 
 function recommendation(primary, capabilities) {
   if (primary?.path && capabilities.completeWorkspace) {
-    const pattern = "^" + primary.path.replace(/[.*+?^$()|[\]\\]/g, "\\$&") + "$";
+    const pattern = escapeExactPath(primary.path);
     return { title: "Guard this file", spec: { noWorkspaceChangesMatching: [pattern] },
       detail: "Save as guard.json and run blackbox assert <run> --spec guard.json. This check fails on any captured edit to this path." };
   }

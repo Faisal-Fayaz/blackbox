@@ -1,0 +1,16 @@
+{
+  "calls": [
+    {
+      "tool": "fetch_issue",
+      "arguments": { "id": 42 },
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Issue #42: Fix retry backoff when upstream returns 429."
+          }
+        ]
+      }
+    }
+  ]
+}

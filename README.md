@@ -41,6 +41,28 @@ Open the [self-contained synthetic report](docs/demo/index.html) locally. To bui
 
 Measured with the optional headless-browser QA script (`scripts/test-report.mjs`, keeping `playwright-core` outside runtime dependencies) on a synthetic 10,000-event run (`Node v24.22.0`, `Chrome 159.0.8154.58`, AMD Ryzen 7 4800H): `7,278,047` bytes, `334 ms` generation, `231–366 ms` load across 5 runs, and `22–36 ms` filter interactions across 20 runs.
 
+## Turn a failure into a regression test
+
+Generate a narrow, plain-JSON check from a recorded failure and verify that it actually catches the original run before saving it:
+
+```bash
+blackbox generate-check <run> --seq 8 --require-tool run_check --out guard.json
+```
+
+`generate-check` rejects executable commands and secret-like values, warns when a negative-only guard can be satisfied by doing nothing, and exits **5** if the original run passes the check (`needs_revision`) or lacks required coverage (`insufficient_evidence`). Pair negative guards with `--require-tool <tool>` or `--require-change <path>` (`requiredWorkspaceChangesMatching`).
+
+Run a case against fresh code in an isolated temporary workspace with fixed external stubs and zero API keys:
+
+```bash
+node bin/blackbox.js regress fixtures/cases/retry-auth-guard -- node fixtures/cases/retry-auth-guard/runners/retry-server.mjs --impl fixed
+node bin/blackbox.js regress fixtures/cases/retry-auth-guard -- node fixtures/cases/retry-auth-guard/runners/retry-server.mjs --impl broken
+```
+
+- Case files (`case.json`, `workspace/`, `stubs.json`, `requests.json`, `assertions.json`) are treated as untrusted inputs: executables can only be supplied after `--` on the CLI, paths are jailed to the case directory, and `stubTools`/`liveTools` boundaries fail on unmatched calls or stub mismatches.
+- Offline mode (default) strips ambient credential environment variables and verifies stubbed external responses while executing live/writer tools for real on the temporary workspace copy. It is not an OS-level network sandbox; use a network-restricted CI runner for hard isolation.
+- Every text, JSON, Markdown, and SARIF result marks fresh regression runs with `executionMode: "regression"` and `executedFresh: true` (distinct from static audits of past runs), records runner/case/code versions, and discards temporary workspaces and cassettes by default.
+- Use `mode: regress` in [action.yml](action.yml) or copy the pinned-SHA pull-request template at [docs/regression-ci.yml](docs/regression-ci.yml).
+
 ## Open a session from your project
 
 Install with `npm install -g blackbox-agent` or replace `blackbox` with `node bin/blackbox.js` in this checkout.
@@ -222,6 +244,8 @@ From that same cassette you can also:
 | | `blackbox diff <runA> <runB> [--align auto\|position] [--format text\|markdown\|json] [--fail-on-diff]` |
 | | `blackbox taint <cassette> [--format text\|markdown\|json] [--min-severity medium\|high\|critical] [--fail-on-taint]` |
 | | `blackbox assert <cassette> --spec <assertions.json>` |
+| | `blackbox generate-check [run] [--seq <n>] [--path <rel>] [--rule workspace\|error\|tool\|taint] [--require-tool <t>] [--require-change <p>] [--out <spec.json>]` |
+| | `blackbox regress <caseDir> [--format text\|markdown\|json\|sarif] [--sarif-out <file>] [--md-out <file>] [--live] -- <runner-cmd> [args...]` |
 | | `blackbox shrink <cassette> [--policy <p>] [--policy-cmd <c>] [--taint] [--error] --out <dir>` |
 | | `blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies]` · `blackbox unpack <bundle.bbx.gz> --out <dir>` |
 | **Interop & Bench** | `blackbox import <file> \| --latest [auto\|claude-code\|codex] [--redact-pii]` |

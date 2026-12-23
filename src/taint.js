@@ -464,7 +464,7 @@ export function formatTaintMarkdown(report) {
  * Emit SARIF 2.1.0 for GitHub Code Scanning, DefectDojo, and IDE security panels.
  */
 export function formatSarif(runId, findings = [], options = {}) {
-  const { checkResult = null, version = BLACKBOX_VERSION } = options;
+  const { checkResult = null, regression = null, version = BLACKBOX_VERSION } = options;
   const rulesMap = new Map();
   const ensureRule = (ruleId, shortDesc, tags = []) => {
     if (rulesMap.has(ruleId)) return;
@@ -542,10 +542,22 @@ export function formatSarif(runId, findings = [], options = {}) {
             rules: [...rulesMap.values()],
           },
         },
-        ...(checkResult?.investigation ? { properties: {
-          summary: checkResult.investigation.summary, focusSeq: checkResult.investigation.focusSeq,
-          source: checkResult.investigation.source.type, capabilities: checkResult.investigation.capabilities,
-          gaps: checkResult.investigation.gaps,
+        ...((checkResult?.investigation || regression) ? { properties: {
+          executionMode: regression ? "regression" : "audit",
+          executedFresh: Boolean(regression),
+          ...(checkResult?.investigation ? {
+            summary: checkResult.investigation.summary, focusSeq: checkResult.investigation.focusSeq,
+            source: checkResult.investigation.source.type, capabilities: checkResult.investigation.capabilities,
+            gaps: checkResult.investigation.gaps,
+          } : {}),
+          ...(regression ? {
+            caseId: regression.caseId,
+            caseVersion: regression.caseVersion,
+            runnerVersion: regression.runnerVersion,
+            codeRevision: regression.codeRevision,
+            offline: regression.offline,
+            networkControl: regression.networkControl,
+          } : {}),
         } } : {}),
         results,
       },
