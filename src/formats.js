@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 
@@ -132,12 +132,16 @@ export function findLatestLocalSession(agent = "auto", options = {}) {
   // Preserve the chronological lookup for callers without a project context.
   if (!options.cwd && !options.project) return found[0];
 
-  const cwd = resolve(options.cwd ?? process.cwd());
-  const nearest = found.map(s => s.project)
+  const canonicalDir = (dir) => {
+    try { return realpathSync(dir); } catch { return resolve(dir); }
+  };
+  const cwd = canonicalDir(options.cwd ?? process.cwd());
+  const byCanonical = new Map(found.map(s => [s, s.project ? canonicalDir(s.project) : null]));
+  const nearest = [...byCanonical.values()]
     .filter(p => p && (cwd === p || cwd.startsWith(p + sep)))
     .sort((a, b) => b.length - a.length)[0];
-  const target = options.project ? resolve(cwd, options.project) : nearest;
-  const candidates = target ? found.filter(s => s.project === target) : found;
+  const target = options.project ? canonicalDir(resolve(cwd, options.project)) : nearest;
+  const candidates = target ? found.filter(s => byCanonical.get(s) === target) : found;
   if (!candidates.length) throw new Error("No matching transcripts in " + JSON.stringify(target) + ". Try blackbox demo.");
   const projects = new Map();
   for (const item of candidates) {

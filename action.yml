@@ -110,7 +110,9 @@ runs:
               if (!Array.isArray(raw) || raw.some(x => typeof x !== "string")) process.exit(1);
               for (const item of raw) process.stdout.write(item + "\0");
             ' > "$raw_args" || fail "runner-args must be a JSON array of strings"
-            mapfile -d '' -t runner_args < "$raw_args"
+            while IFS= read -r -d '' item; do
+              runner_args+=("$item")
+            done < "$raw_args"
             rm -f "$raw_args"
           fi
           args=(regress "$BBX_CASE")

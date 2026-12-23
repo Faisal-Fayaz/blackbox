@@ -154,10 +154,12 @@ test("generate-check supports error, tool, and taint rules", (t) => {
 
 test("regress executes fresh code across red -> green -> red and noop -> red without API keys", async (t) => {
   const dir = makeTmp(t, "rgr");
-  const beforeTmp = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("blackbox-regress-")));
+  const isoTmp = join(dir, "tmp");
+  mkdirSync(isoTmp, { recursive: true });
+  const env = { ...process.env, TMPDIR: isoTmp, TEMP: isoTmp, TMP: isoTmp };
 
   // 1. Deliberate break -> RED (exit 5)
-  const red1 = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "broken"]);
+  const red1 = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "broken"], env);
   assert.equal(red1.status, 5, red1.stderr);
   const jRed1 = JSON.parse(red1.stdout);
   assert.equal(jRed1.ok, false);
@@ -171,7 +173,7 @@ test("regress executes fresh code across red -> green -> red and noop -> red wit
   assert.ok(jRed1.failures.some((f) => f.name === "requiredWorkspaceChangesMatching"));
 
   // 2. Fixed implementation -> GREEN (exit 0)
-  const green = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "fixed"]);
+  const green = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "fixed"], env);
   assert.equal(green.status, 0, green.stderr + green.stdout);
   const jGreen = JSON.parse(green.stdout);
   assert.equal(jGreen.ok, true);
@@ -180,12 +182,12 @@ test("regress executes fresh code across red -> green -> red and noop -> red wit
   assert.deepEqual(jGreen.workspaceChanges.map((c) => c.path), ["src/retry.js"]);
 
   // 3. Reintroduced break -> RED (exit 5)
-  const red2 = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "broken"]);
+  const red2 = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "broken"], env);
   assert.equal(red2.status, 5);
   assert.equal(JSON.parse(red2.stdout).ok, false);
 
   // 4. Doing nothing cannot pass -> RED (exit 5)
-  const noop = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "noop"]);
+  const noop = cli(["regress", CASE_DIR, "--format", "json", "--", process.execPath, RUNNER, "--impl", "noop"], env);
   assert.equal(noop.status, 5);
   const jNoop = JSON.parse(noop.stdout);
   assert.equal(jNoop.ok, false);
@@ -195,7 +197,7 @@ test("regress executes fresh code across red -> green -> red and noop -> red wit
   // Markdown + SARIF outputs clearly distinguish regression from static audit.
   const mdOut = join(dir, "summary.md");
   const sarifOut = join(dir, "result.sarif");
-  const rep = cli(["regress", CASE_DIR, "--md-out", mdOut, "--sarif-out", sarifOut, "--", process.execPath, RUNNER, "--impl", "broken"]);
+  const rep = cli(["regress", CASE_DIR, "--md-out", mdOut, "--sarif-out", sarifOut, "--", process.execPath, RUNNER, "--impl", "broken"], env);
   assert.equal(rep.status, 5);
   const md = readFileSync(mdOut, "utf8");
   assert.match(md, /executedFresh: true/);
@@ -207,8 +209,7 @@ test("regress executes fresh code across red -> green -> red and noop -> red wit
   assert.ok(sarifRun.results.some((r) => r.ruleId === "blackbox/check/noWorkspaceChangesMatching"));
 
   // Temporary sandboxes and cassettes are cleaned up by default.
-  const afterTmp = readdirSync(tmpdir()).filter((n) => n.startsWith("blackbox-regress-"));
-  assert.deepEqual(afterTmp.filter((n) => !beforeTmp.has(n)), []);
+  assert.deepEqual(readdirSync(isoTmp).filter((n) => n.startsWith("blackbox-regress-")), []);
 });
 
 test("regress enforces untrusted-case boundaries, strips ambient secrets, and detects stub mismatches", async (t) => {
