@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Faisal-Fayaz/blackbox/schemas/assertion-spec.schema.json",
+  "title": "Blackbox Assertion Spec",
+  "description": "Declarative plain-JSON assertion spec evaluated by `blackbox assert`, `blackbox check`, `blackbox shrink`, and `blackbox regress`. File-based specs may never contain `policyCmd`.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "verifyIntegrity": {
+      "type": "boolean",
+      "description": "Always enforced as true regardless of value."
+    },
+    "noErrors": { "type": "boolean" },
+    "noTaint": { "type": "boolean" },
+    "minTaintSeverity": {
+      "type": "string",
+      "enum": ["medium", "high", "critical"]
+    },
+    "requiredTools": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "forbiddenTools": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "expectedToolOrder": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "noWorkspaceChangesMatching": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "requiredWorkspaceChangesMatching": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "maxToolCalls": { "type": "integer", "minimum": 0 },
+    "maxDenied": { "type": "integer", "minimum": 0 },
+    "policy": { "type": "object" },
+    "policyPath": { "type": "string", "minLength": 1 }
+  }
+}

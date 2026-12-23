@@ -23,6 +23,7 @@ import { startMcpHttpRecorder } from "./mcp-http-recorder.js";
 import { recordMcpStdio } from "./mcp-recorder.js";
 import { runBlackboxMcpServer } from "./mcp-server.js";
 import { exportOtelOtlp, pushOtelOtlp } from "./otel.js";
+import { formatEvalSuiteMarkdown, formatEvalSuiteText, runEvalSuite } from "./eval-suite.js";
 import { formatExportPreviewText, packPublicBundle, previewPublicExport, writePublicExportDir } from "./public-export.js";
 import { formatRegressionMarkdown, formatRegressionText, runRegressionCase } from "./regression.js";
 import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
@@ -104,6 +105,7 @@ Advanced commands:
   blackbox bench <run1> [run2...] [--spec <assertions.json>] [--prices <prices.json>] [--format text|markdown|json]
   blackbox mcp [--root <runs-dir>]
   blackbox scorecard [--format text|markdown|json]
+  blackbox eval-suite [--format text|markdown|json]
   blackbox doctor [--root <dir>] [--format text|json]
   blackbox completions <bash|zsh|fish>
   blackbox list [--root <dir>]
@@ -316,6 +318,8 @@ export async function main(argv) {
         return await cmdMcp(parsed);
       case "scorecard":
         return cmdScorecard(parsed);
+      case "eval-suite":
+        return await cmdEvalSuite(parsed);
       case "doctor":
         return cmdDoctor(parsed);
       case "completions":
@@ -1241,6 +1245,15 @@ function cmdScorecard({ flags }) {
   if (format === "json") process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(`${formatScorecardMarkdown(res)}\n`);
   else process.stdout.write(`${formatScorecardText(res)}\n`);
+  return res.ok ? 0 : 1;
+}
+
+async function cmdEvalSuite({ flags }) {
+  const res = await runEvalSuite();
+  const format = strFlag(flags.format) ?? "text";
+  if (format === "json") process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  else if (format === "markdown") process.stdout.write(`${formatEvalSuiteMarkdown(res)}\n`);
+  else process.stdout.write(`${formatEvalSuiteText(res)}\n`);
   return res.ok ? 0 : 1;
 }
 

@@ -2,6 +2,13 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 1.0.0-rc.1 — Unreleased
+
+- Published the public contract ([docs/contract.md](docs/contract.md)): supported formats, Node/OS support matrix, CLI exit codes, experimental command labels (`fork` live handoff, `watch`, `record-mcp-http`), upgrade notes from `v0.6.1`, retention/cleanup rules, and JSON Schemas (`docs/schemas/assertion-spec.schema.json`, `docs/schemas/regression-case.schema.json`).
+- Captured a genuine frozen `v0.6.1` compatibility cassette at `fixtures/compat/v0.6.1/cassette` directly from tag `v0.6.1` (`daece52`).
+- Added a separate **26-case** evaluation suite (`src/eval-suite.js`, `blackbox eval-suite`, `npm run eval-suite`) and methodology/exclusions summary ([docs/evidence.md](docs/evidence.md)) while keeping the original 42-case scorecard (`src/scorecard.js`) completely frozen. All 26 cases are explicitly labeled synthetic maintainer-authored cases and do not claim general detection accuracy.
+- Release candidate status keeps unverified gates (Node 22, macOS/Windows CI, hosted GitHub CI, 5+ independently authored cases, and external tester/maintainer pilots) explicitly open in `docs/evidence.md`.
+
 ## 0.10.0 — Unreleased
 
 - Added allowlist-based public incident exports (`src/public-export.js`, `blackbox share`, and `blackbox pack --public`). `share --preview` lists all paths, labels, working directories, commands, source IDs, tool names, policy rules, URLs, string snippets, attachments, and metadata keys before writing anything. Default public exports emit a freshly hash-chained bundle (`bundle.bbx.gz`), HTML report, Markdown summary, and SARIF report containing only allowlisted structural fields and deterministic placeholders (`tool_1`, `file_1`, `rule_1`), labeled view-only and never uploaded automatically. Explicit opt-in flags (`--allow-tool`, `--allow-path`, `--allow-rule`, `--allow-label`) warn on every retained identifier.

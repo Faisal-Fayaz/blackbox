@@ -82,6 +82,14 @@ blackbox shrink <run> --spec guard.json --out ./shrunk-run
 
 `shrink --spec` preserves prerequisite tool listings, session lifecycle events, and workspace snapshots, copies referenced blobs, records distinct derived provenance, and round-trip verifies the written cassette on disk. Pass `--scrub-bodies` when you only want a structural view-only explanation.
 
+## Contract, compatibility, and evaluation suites
+
+- [docs/contract.md](docs/contract.md) — supported formats, Node/OS matrix, CLI exit codes, upgrade notes from `v0.6.1`, retention/cleanup, and **experimental** labels (`fork` live handoff, `watch`, `record-mcp-http`).
+- [docs/schemas/](docs/schemas) — JSON Schemas for assertion specs and regression case manifests.
+- [docs/evidence.md](docs/evidence.md) — methodology, exclusions, and open release-candidate gates.
+- `npm run scorecard` runs the **frozen** 42-case baseline (`src/scorecard.js`).
+- `npm run eval-suite` runs the **separate** 26-case expanded suite (`src/eval-suite.js`) across both importers, evidence rules, diff alignment, fresh-code regression, public exports, scrubbed `shrink`, and the frozen `v0.6.1` compatibility fixture (`fixtures/compat/v0.6.1/cassette`). Both suites are synthetic and maintainer-authored and do not establish general detection accuracy.
+
 ## Open a session from your project
 
 Install with `npm install -g blackbox-agent` or replace `blackbox` with `node bin/blackbox.js` in this checkout.
@@ -273,7 +281,7 @@ From that same cassette you can also:
 | | `blackbox watch [run] [--from-start]` · `blackbox show [run] --md` · `blackbox check [run] --format sarif` |
 | | `blackbox bench <run1> [run2...] [--spec <assertions.json>] [--prices <prices.json>] [--format text\|markdown\|json]` |
 | | `blackbox mcp [--root <runs-dir>]` *(9 read-only token-budgeted tools for cassettes)* |
-| | `blackbox scorecard [--format text\|markdown\|json]` |
+| | `blackbox scorecard [--format text\|markdown\|json]` · `blackbox eval-suite [--format text\|markdown\|json]` |
 | | `blackbox doctor [--root <dir>]` · `blackbox completions <bash\|zsh\|fish>` |
 
 ### Exit codes

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "tool": "blackbox",
+  "runId": "compat-v061-demo",
+  "mode": "mcp",
+  "label": "Frozen v0.6.1 compatibility cassette",
+  "cwd": "/compat/workspace",
+  "command": "node demo-mcp-server.mjs",
+  "source": {
+    "transport": "stdio"
+  },
+  "redact": true,
+  "redactPii": false,
+  "startedAt": "2026-12-23T13:25:46.208Z",
+  "finishedAt": "2026-12-23T13:25:46.214Z",
+  "eventCount": 7,
+  "eventCounts": {
+    "session.start": 1,
+    "workspace.snapshot": 2,
+    "mcp.tools_list": 1,
+    "mcp.tool_call": 2,
+    "session.end": 1
+  },
+  "blobs": 4,
+  "redactions": 0,
+  "rootHash": "29322d1f349053ccd4c8dc04bd94b5fa27434f746af4279699ec091e8edfb43e",
+  "metadata": {}
+}

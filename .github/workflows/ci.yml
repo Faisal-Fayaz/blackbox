@@ -26,6 +26,8 @@ jobs:
         run: npm run demo
       - name: Run frozen scorecard benchmark
         run: node bin/blackbox.js scorecard --format markdown
+      - name: Run expanded eval suite
+        run: node bin/blackbox.js eval-suite --format markdown
 
   action:
     runs-on: ubuntu-latest

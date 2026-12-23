@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Faisal-Fayaz/blackbox/schemas/regression-case.schema.json",
+  "title": "Blackbox Regression Case (case.json)",
+  "description": "Untrusted fixture manifest consumed by `blackbox regress`. Executable selection is forbidden inside case.json; pass the trusted runner after `--` on the CLI.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "type": "string", "minLength": 1 },
+    "caseVersion": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "workspace": { "type": "string", "minLength": 1 },
+    "requests": { "type": "string", "minLength": 1 },
+    "stubs": { "type": "string", "minLength": 1 },
+    "assertions": { "type": "string", "minLength": 1 },
+    "stubTools": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "liveTools": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "workspaceEnv": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 120000
+    }
+  }
+}

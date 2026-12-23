@@ -42,6 +42,7 @@ export const BLACKBOX_COMMANDS = [
   "bench",
   "mcp",
   "scorecard",
+  "eval-suite",
   "doctor",
   "completions",
   "list",
