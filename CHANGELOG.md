@@ -2,6 +2,12 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.10.0 — Unreleased
+
+- Added allowlist-based public incident exports (`src/public-export.js`, `blackbox share`, and `blackbox pack --public`). `share --preview` lists all paths, labels, working directories, commands, source IDs, tool names, policy rules, URLs, string snippets, attachments, and metadata keys before writing anything. Default public exports emit a freshly hash-chained bundle (`bundle.bbx.gz`), HTML report, Markdown summary, and SARIF report containing only allowlisted structural fields and deterministic placeholders (`tool_1`, `file_1`, `rule_1`), labeled view-only and never uploaded automatically. Explicit opt-in flags (`--allow-tool`, `--allow-path`, `--allow-rule`, `--allow-label`) warn on every retained identifier.
+- Guarded `renderHtmlReport` (`src/report.js`) so in-memory readers never read an ambient `signature.json` from the current working directory.
+- Upgraded `writeDerivedCassette` (`src/bundle.js`) and `shrinkCassette` (`src/assert-shrink.js`) to support `--spec`, copy referenced snapshot/delta/payload blobs recursively, remap `parentSeq`/`causedByLlmSeq`, preserve prerequisite lifecycle and snapshot events, record distinct derived provenance, and run a separate on-disk round-trip verification check confirming the same failing assertions still fail (not `insufficient_evidence`). Added `--scrub-bodies` and `--format json` to `shrink`, marking scrubbed exports as `viewOnly: true` / `runnable: false`.
+
 ## 0.9.0 — Unreleased
 
 - Added `requiredWorkspaceChangesMatching` to assertion specs (`src/check-inputs.js`, `src/assert-shrink.js`) so negative file guards can be paired with positive proof that an intended fix actually modified the expected file.

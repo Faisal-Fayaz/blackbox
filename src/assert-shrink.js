@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 
+import { CassetteReader } from "./cassette.js";
 import { writeDerivedCassette } from "./bundle.js";
 import { resolveAssertions } from "./check-inputs.js";
 import { toolEvidence, workspaceEvidence } from "./evidence.js";
@@ -148,18 +149,24 @@ export function formatAssertionsText(res) {
 
 /**
  * Delta-debugging reducer (`blackbox shrink`): finds the minimal subset of
- * `mcp.tool_call` events that still reproduces a target condition (`policy`,
- * `policyCmd`, `taint`, or `error`) and writes a verified reduced cassette.
+ * `mcp.tool_call` events (plus required prerequisite snapshots, tool listings,
+ * requests, and session lifecycle events) that still reproduces a target
+ * condition (`spec`, `policy`, `policyCmd`, `taint`, or `error`), writes a
+ * derived cassette with distinct provenance, and re-verifies the same check on
+ * the written cassette.
  */
 export function shrinkCassette(reader, options = {}) {
   const {
     outDir,
+    spec = null,
+    specPath = null,
     policy = null,
     policyPath = null,
     policyCmd = null,
     taint = false,
     error = false,
     minSeverity = "medium",
+    scrubBodies = false,
   } = options;
 
   const verify = reader.verify();
@@ -169,23 +176,57 @@ export function shrinkCassette(reader, options = {}) {
 
   const allEvents = reader.readEvents();
   const toolCalls = allEvents.filter((e) => e.kind === "mcp.tool_call");
-  const contextEvents = allEvents.filter((e) => e.kind === "mcp.tools_list");
   const resolvedPolicy = policy ?? (policyPath ? loadPolicy(policyPath) : null);
+  const resolvedSpec = spec || specPath ? resolveAssertions(spec ?? specPath, { policyPath, policyCmd }) : null;
 
-  const testSubset = (subset) => {
-    const resolvedItems = subset.map((ev) => ({
-      ev,
-      payload: reader.resolvePayload(ev) ?? {},
-    }));
+  const needsSnapshots = Boolean(
+    resolvedSpec?.noWorkspaceChangesMatching?.length || resolvedSpec?.requiredWorkspaceChangesMatching?.length,
+  );
+  const needsToolsList = Boolean(
+    taint || resolvedSpec?.noTaint || resolvedSpec?.minTaintSeverity || resolvedSpec?.policy || resolvedSpec?.policyCmd || resolvedPolicy || policyCmd,
+  );
+  const requestsBySeq = new Map(
+    allEvents.filter((e) => e.kind === "mcp.tool_call.request").map((e) => [e.seq, e]),
+  );
 
-    if (taint) {
-      // Fast exact check via in-memory derived mini-cassette semantics: reuse analyzeTaint logic on a subset
-      const memReader = makeInMemoryReader(reader.manifest, [...contextEvents, ...subset], reader);
-      return analyzeTaint(memReader, { minSeverity }).tainted;
+  const buildSubsetEvents = (subset) => {
+    const keep = new Set(subset);
+    for (const ev of allEvents) {
+      if (ev.kind === "session.start" || ev.kind === "session.end") keep.add(ev);
+      else if (needsToolsList && ev.kind === "mcp.tools_list") keep.add(ev);
+      else if (needsSnapshots && ev.kind === "workspace.snapshot") keep.add(ev);
     }
+    for (const call of subset) {
+      if (requestsBySeq.has(call.parentSeq)) keep.add(requestsBySeq.get(call.parentSeq));
+    }
+    return allEvents.filter((e) => keep.has(e));
+  };
 
+  let targetFailNames = [];
+  if (resolvedSpec) {
+    const baselineEval = evaluateAssertions(reader, resolvedSpec);
+    targetFailNames = baselineEval.checks.filter((c) => c.status === "fail").map((c) => c.name);
+    if (!targetFailNames.length) {
+      throw new Error(
+        baselineEval.insufficient > 0
+          ? "Spec returned insufficient_evidence on the full cassette; cannot shrink without complete coverage."
+          : "Assertion spec passes on the full cassette; nothing to shrink.",
+      );
+    }
+  }
+
+  const testAgainstReader = (targetReader) => {
+    if (resolvedSpec) {
+      const res = evaluateAssertions(targetReader, resolvedSpec);
+      return targetFailNames.every((name) => res.checks.some((c) => c.name === name && c.status === "fail"));
+    }
+    if (taint) {
+      return analyzeTaint(targetReader, { minSeverity }).tainted;
+    }
     if (resolvedPolicy || policyCmd) {
-      return resolvedItems.some(({ ev, payload }) => {
+      const calls = targetReader.readEvents().filter((e) => e.kind === "mcp.tool_call");
+      return calls.some((ev) => {
+        const payload = targetReader.resolvePayload(ev) ?? {};
         const call = { tool: ev.tool, arguments: payload.arguments ?? {}, annotations: ev.annotations ?? {} };
         const d = policyCmd
           ? evaluateExternalPolicy(policyCmd, call)
@@ -193,20 +234,22 @@ export function shrinkCassette(reader, options = {}) {
         return d.effect === "deny";
       });
     }
-
     if (error) {
-      return subset.some((ev) => Boolean(ev.isError));
+      return targetReader.readEvents().some(recordedError);
     }
+    return runCounterfactualReplay(targetReader, null).diverged;
+  };
 
-    // Default: reproduce any counterfactual divergence if nothing specified.
-    return runCounterfactualReplay(reader, null).diverged;
+  const testSubset = (subset) => {
+    const events = buildSubsetEvents(subset);
+    return testAgainstReader(makeInMemoryReader(reader.manifest, events, reader));
   };
 
   if (!testSubset(toolCalls)) {
     throw new Error("Target condition does not reproduce on the full cassette; nothing to shrink.");
   }
 
-  // ddmin-style reduction over toolCalls.
+  // ddmin-style reduction over toolCalls while keeping prerequisite events intact.
   let current = [...toolCalls];
   let n = 2;
   while (current.length >= 2) {
@@ -228,23 +271,59 @@ export function shrinkCassette(reader, options = {}) {
     }
   }
 
-  const finalEvents = [...contextEvents, ...current].sort((a, b) => a.seq - b.seq);
+  const finalEvents = buildSubsetEvents(current);
   let manifest = null;
-  if (outDir) {
-    manifest = writeDerivedCassette(resolve(outDir), reader, finalEvents, {
-      shrunkFromRunId: reader.manifest.runId,
+  let roundTripVerified = false;
+  let checkResult = null;
+  const derivedOut = outDir ? resolve(outDir) : null;
+  const viewOnly = Boolean(scrubBodies || reader.manifest.metadata?.scrubbedBodies);
+  const runnable = !viewOnly;
+
+  if (derivedOut) {
+    manifest = writeDerivedCassette(derivedOut, reader, finalEvents, {
+      derivedKind: "shrink",
+      shrunkFromRunId: viewOnly ? null : reader.manifest.runId,
       shrunkFromCalls: toolCalls.length,
       shrunkToCalls: current.length,
+      scrubbedBodies: viewOnly,
+      viewOnly,
+      runnable,
     });
+    const derivedReader = new CassetteReader(derivedOut);
+    const derivedVerify = derivedReader.verify();
+    if (!derivedVerify.ok) {
+      throw new Error(`Derived shrunk cassette failed integrity verification: ${derivedVerify.errors.join("; ")}`);
+    }
+    if (runnable) {
+      if (!testAgainstReader(derivedReader)) {
+        throw new Error("Round-trip verification failed: target condition did not reproduce on the written shrunk cassette.");
+      }
+      roundTripVerified = true;
+    }
+    if (resolvedSpec) {
+      checkResult = evaluateAssertions(derivedReader, resolvedSpec);
+    }
   }
 
   return {
     originalCalls: toolCalls.length,
     reducedCalls: current.length,
     keptSeqs: current.map((e) => e.seq),
+    keptEvents: finalEvents.length,
     keptTools: current.map((e) => `${e.tool}#${e.seq}`),
-    outDir: outDir ? resolve(outDir) : null,
+    outDir: derivedOut,
     manifest,
+    derivedFromRunId: viewOnly ? null : reader.manifest.runId,
+    derivedFromRootHash: viewOnly ? null : reader.manifest.rootHash,
+    viewOnly,
+    runnable,
+    roundTripVerified,
+    ...(checkResult ? { checkResult } : {}),
+    explanation: viewOnly
+      ? "Body scrubbing removed payload/snapshot contents required to re-evaluate or run this case; labeled view-only."
+      : roundTripVerified
+        ? "Derived cassette verified intact and reproduces the same check on disk."
+        : "Minimal reproducing subset identified; pass --out <dir> to write and round-trip verify it.",
   };
 }
 

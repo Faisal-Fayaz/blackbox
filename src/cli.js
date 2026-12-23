@@ -23,6 +23,7 @@ import { startMcpHttpRecorder } from "./mcp-http-recorder.js";
 import { recordMcpStdio } from "./mcp-recorder.js";
 import { runBlackboxMcpServer } from "./mcp-server.js";
 import { exportOtelOtlp, pushOtelOtlp } from "./otel.js";
+import { formatExportPreviewText, packPublicBundle, previewPublicExport, writePublicExportDir } from "./public-export.js";
 import { formatRegressionMarkdown, formatRegressionText, runRegressionCase } from "./regression.js";
 import { diffCassettes, runCounterfactualReplay } from "./replay-engine.js";
 import { runReplayMcpServer, startReplayLlmServer } from "./replay-servers.js";
@@ -90,8 +91,9 @@ Advanced commands:
   blackbox assert [run] --spec <assertions.json> [--format text|json|sarif]
   blackbox generate-check [run] [--seq <n>] [--path <rel>] [--rule workspace|error|tool|taint] [--require-tool <t>] [--require-change <p>] [--out <spec.json>] [--force] [--allow-draft] [--format text|json]
   blackbox regress <caseDir> [--format text|markdown|json|sarif] [--sarif-out <file>] [--md-out <file>] [--live] [--keep-run] [--out-cassette <dir>] -- <runner-cmd> [args...]
-  blackbox shrink [run] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--out <dir>]
-  blackbox pack [run] --out <bundle.bbx.gz> [--scrub-bodies]
+  blackbox shrink [run] [--spec <assertions.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--scrub-bodies] [--format text|json] [--out <dir>]
+  blackbox pack [run] --out <bundle.bbx.gz> [--scrub-bodies | --public] [--allow-tool <t>] [--allow-path <p>] [--allow-rule <r>] [--allow-label]
+  blackbox share [run] [--preview | --out <dir>] [--allow-tool <t>] [--allow-path <p>] [--allow-rule <r>] [--allow-label] [--force] [--format text|json]
   blackbox unpack <bundle.bbx.gz> --out <dir> [--force]
   blackbox verify [run] [--pubkey <pub.pem>]
   blackbox inspect [run] [--format text|json]
@@ -115,7 +117,7 @@ export function parseArgs(argv) {
   const positionals = [];
   const flags = Object.create(null);
   const setFlag = (key, val) => {
-    if (["header", "require-tool", "require-change"].includes(key)) {
+    if (["header", "require-tool", "require-change", "allow-tool", "allow-path", "allow-rule"].includes(key)) {
       if (!Array.isArray(flags[key])) flags[key] = [];
       flags[key].push(val);
     } else {
@@ -132,7 +134,7 @@ export function parseArgs(argv) {
       } else {
         const key = tok.slice(2);
         const next = head[i + 1];
-        if (["fail-on-taint", "fail-on-divergence", "fail-on-diff", "launch", "md", "html", "preview", "redact-pii", "no-redact", "force", "allow-draft", "live", "keep-run"].includes(key)) {
+        if (["fail-on-taint", "fail-on-divergence", "fail-on-diff", "launch", "md", "html", "preview", "redact-pii", "no-redact", "force", "allow-draft", "live", "keep-run", "public", "allow-label", "scrub-bodies"].includes(key)) {
           setFlag(key, true);
         } else if (next !== undefined && !next.startsWith("--")) {
           setFlag(key, next);
@@ -171,11 +173,17 @@ const gateOptions = {
 
 function validateGate({ command, flags, args, rest }) {
   if (["latest", "project", "preview"].some(k => Object.hasOwn(flags, k))) {
-    if (!["open", "import"].includes(command)) throw new Error("Session selection requires open or import.");
+    if (!["open", "import", "share"].includes(command)) throw new Error("Session selection requires open, import or share.");
     if (flags.project && !flags.latest) throw new Error("--project requires --latest.");
     if (flags.latest !== undefined && flags.latest !== true && !flags.latest.trim()) throw new Error("Empty --latest selector.");
-    if (flags.preview !== undefined && (flags.preview !== true || flags.launch || flags.out)) {
+    if (flags.preview !== undefined && (flags.preview !== true || flags.launch || (command !== "share" && flags.out))) {
       throw new Error("--preview cannot launch a browser or write output.");
+    }
+    if (command === "share" && flags.preview && flags.out) {
+      throw new Error("share --preview cannot be combined with --out.");
+    }
+    if (command === "share" && (flags.latest || flags.project)) {
+      throw new Error("share accepts a recorded cassette ref, not --latest or --project.");
     }
   }
   for (const key of ["project", "file", "pubkey", "spec", "policy", "policy-cmd", "cassette", "intervene", "branch", "format", "out", "root"]) {
@@ -292,6 +300,8 @@ export async function main(argv) {
         return cmdShrink(parsed);
       case "pack":
         return cmdPack(parsed);
+      case "share":
+        return cmdShare(parsed);
       case "unpack":
         return cmdUnpack(parsed);
       case "report":
@@ -1070,15 +1080,70 @@ function cmdShrink({ args, flags }) {
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const res = shrinkCassette(reader, {
     outDir: strFlag(flags.out),
+    specPath: strFlag(flags.spec),
     policyPath: strFlag(flags.policy),
     policyCmd: strFlag(flags["policy-cmd"]),
     taint: Boolean(flags.taint),
     error: Boolean(flags.error),
     minSeverity: strFlag(flags["min-severity"]) ?? "medium",
+    scrubBodies: Boolean(flags["scrub-bodies"]),
   });
-  process.stdout.write(
-    `Shrunk ${res.originalCalls} -> ${res.reducedCalls} tool call(s): [${res.keptTools.join(", ")}]${res.outDir ? ` -> ${res.outDir}` : ""}\n`,
-  );
+  if ((strFlag(flags.format) ?? "text") === "json") {
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } else {
+    process.stdout.write(
+      `Shrunk ${res.originalCalls} -> ${res.reducedCalls} tool call(s): [${res.keptTools.join(", ")}]${res.outDir ? ` -> ${res.outDir}` : ""}\n` +
+      `  mode: ${res.viewOnly ? "VIEW-ONLY" : "RUNNABLE"} · round-trip verified: ${res.roundTripVerified ? "yes" : "no"}\n` +
+      `  ${res.explanation}\n`,
+    );
+  }
+  return 0;
+}
+
+function shareApprovals(flags) {
+  return {
+    allowTools: flags["allow-tool"],
+    allowPaths: flags["allow-path"],
+    allowRules: flags["allow-rule"],
+    allowLabel: Boolean(flags["allow-label"]),
+  };
+}
+
+function cmdShare({ args, flags }) {
+  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const approvals = shareApprovals(flags);
+  const format = strFlag(flags.format) ?? "text";
+  if (flags.preview || !flags.out) {
+    const preview = previewPublicExport(reader, approvals);
+    if (format === "json") process.stdout.write(JSON.stringify(preview, null, 2) + "\n");
+    else process.stdout.write(formatExportPreviewText(preview) + "\n");
+    return 0;
+  }
+  const exported = writePublicExportDir(reader, strFlag(flags.out), { ...approvals, force: Boolean(flags.force) });
+  for (const w of exported.warnings) process.stderr.write(`[blackbox] warning: ${w}\n`);
+  const summary = {
+    outDir: exported.outDir,
+    runId: exported.runId,
+    bundlePath: exported.bundlePath,
+    htmlPath: exported.htmlPath,
+    mdPath: exported.mdPath,
+    sarifPath: exported.sarifPath,
+    viewOnly: true,
+    runnable: false,
+    warnings: exported.warnings,
+  };
+  if (format === "json") {
+    process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
+  } else {
+    process.stdout.write([
+      `Exported view-only public incident report (${exported.runId}) -> ${exported.outDir}`,
+      `  bundle: ${exported.bundlePath}`,
+      `  html:   ${exported.htmlPath}`,
+      `  md:     ${exported.mdPath}`,
+      `  sarif:  ${exported.sarifPath}`,
+      "Nothing was uploaded. Placeholder mapping was kept out of the export directory.",
+    ].join("\n") + "\n");
+  }
   return 0;
 }
 
@@ -1086,6 +1151,18 @@ function cmdPack({ args, flags }) {
   const dir = resolveRunRef(args[0] ?? strFlag(flags.cassette), strFlag(flags.root));
   const out = strFlag(flags.out);
   if (!out) throw new Error("pack requires --out <bundle.bbx.gz>.");
+  if (flags.public && flags["scrub-bodies"]) {
+    throw new Error("Choose either --public or --scrub-bodies.");
+  }
+  if (flags.public) {
+    const reader = new CassetteReader(dir);
+    const res = packPublicBundle(reader, out, shareApprovals(flags));
+    process.stderr.write("View-only public bundle written using structural allowlist. Nothing was uploaded.\n");
+    process.stdout.write(
+      `Packed public view-only bundle: ${res.eventCount} events / ${res.blobCount} blob(s) (${res.bytes} bytes) -> ${res.outPath}\n`,
+    );
+    return 0;
+  }
   const res = packCassette(dir, out, { scrubBodies: Boolean(flags["scrub-bodies"]) });
   process.stderr.write("Review before sharing. Bundles can contain paths and identifying metadata even with --scrub-bodies.\n");
   process.stdout.write(

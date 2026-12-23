@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 
-import { canonicalJson, sha256, sha256Json } from "./canonical.js";
+import { canonicalJson, sha256, sha256Json, shortHash } from "./canonical.js";
 import { CassetteReader, CassetteWriter, stripShaPrefix } from "./cassette.js";
 import { SIGNATURE_FILE } from "./signing.js";
 
@@ -239,32 +239,92 @@ export function unpackCassette(bundlePath, outDir, options = {}) {
   };
 }
 
+function copyReferencedBlobs(value, sourceReader, writer, copied) {
+  if (typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value)) {
+    const h = stripShaPrefix(value);
+    if (copied.has(h) || !sourceReader.hasBlob(h)) return;
+    copied.add(h);
+    const buf = sourceReader.readBlobBytes(h);
+    writer.putBytes(buf);
+    try {
+      copyReferencedBlobs(JSON.parse(buf.toString("utf8")), sourceReader, writer, copied);
+    } catch {
+      // Binary or non-JSON file blob already copied verbatim.
+    }
+  } else if (Array.isArray(value)) {
+    for (const item of value) copyReferencedBlobs(item, sourceReader, writer, copied);
+  } else if (value && typeof value === "object") {
+    for (const val of Object.values(value)) copyReferencedBlobs(val, sourceReader, writer, copied);
+  }
+}
+
 /**
- * Helper to write a subset of events into a brand-new hash-chained cassette.
- * Used by `shrinkCassette`.
+ * Helper to write a subset of events into a brand-new hash-chained cassette,
+ * preserving referenced blobs (including snapshots and deltas) and recording
+ * distinct derived provenance. Used by `shrinkCassette`.
  */
 export function writeDerivedCassette(targetDir, sourceReader, subsetEvents, metadataPatch = {}) {
+  const scrubbed = Boolean(metadataPatch.scrubbedBodies || sourceReader.manifest.metadata?.scrubbedBodies);
+  const runId = metadataPatch.runId ?? (scrubbed ? `viewonly-${shortHash(sourceReader.manifest.rootHash, 8)}` : `${sourceReader.manifest.runId}_shrunk`);
+  if (runId === sourceReader.manifest.runId) {
+    throw new Error("Derived cassette runId must differ from the original recording.");
+  }
   const writer = new CassetteWriter(targetDir, {
-    runId: metadataPatch.runId ?? `${sourceReader.manifest.runId}_shrunk`,
+    runId,
     mode: sourceReader.manifest.mode,
-    label: metadataPatch.label ?? `Derived from ${sourceReader.manifest.runId}`,
-    cwd: sourceReader.manifest.cwd,
-    command: sourceReader.manifest.command,
-    source: sourceReader.manifest.source,
-    metadata: { ...(sourceReader.manifest.metadata ?? {}), ...metadataPatch },
+    label: scrubbed ? "View-only derived export" : (metadataPatch.label ?? `Derived from ${sourceReader.manifest.runId}`),
+    cwd: scrubbed ? null : sourceReader.manifest.cwd,
+    command: scrubbed ? null : sourceReader.manifest.command,
+    source: scrubbed ? null : sourceReader.manifest.source,
+    metadata: {
+      ...(scrubbed ? {} : (sourceReader.manifest.metadata ?? {})),
+      ...metadataPatch,
+      derived: true,
+      derivedKind: metadataPatch.derivedKind ?? "shrink",
+      derivedFromRunId: scrubbed ? null : sourceReader.manifest.runId,
+      derivedFromRootHash: scrubbed ? null : sourceReader.manifest.rootHash,
+      ...(scrubbed ? { shrunkFromRunId: null } : {}),
+      runnable: metadataPatch.runnable ?? !scrubbed,
+      viewOnly: metadataPatch.viewOnly ?? scrubbed,
+    },
     redact: sourceReader.manifest.redact !== false,
   });
 
+  const seqMap = new Map();
+  subsetEvents.forEach((ev, idx) => seqMap.set(ev.seq, idx));
+  const copied = new Set();
+
   for (const ev of subsetEvents) {
-    const { seq: _s, prevHash: _p, hash: _h, payloadRef, payload, ...rest } = ev;
+    const { seq: _s, prevHash: _p, hash: _h, kind: _k, payloadRef, payload, parentSeq, causedByLlmSeq, workspaceDelta, ...rest } = ev;
+    if (scrubbed) {
+      for (const k of ["snapshotRef", "payloadSize", "root", "workspace", "sourcePath", "command", "args", "cwd", "sandboxDir"]) {
+        delete rest[k];
+      }
+      const meta = {
+        ...rest,
+        ...(seqMap.has(parentSeq) ? { parentSeq: seqMap.get(parentSeq) } : {}),
+        ...(seqMap.has(causedByLlmSeq) ? { causedByLlmSeq: seqMap.get(causedByLlmSeq) } : {}),
+        ...(workspaceDelta ? { workspaceDelta: { changedCount: workspaceDelta.changedCount } } : {}),
+      };
+      writer.append(ev.kind, meta, { ts: "1970-01-01T00:00:00.000Z", durationMs: ev.durationMs });
+      continue;
+    }
+    copyReferencedBlobs(rest, sourceReader, writer, copied);
+    const meta = {
+      ...rest,
+      ...(workspaceDelta ? { workspaceDelta } : {}),
+      ...(seqMap.has(parentSeq) ? { parentSeq: seqMap.get(parentSeq) } : {}),
+      ...(seqMap.has(causedByLlmSeq) ? { causedByLlmSeq: seqMap.get(causedByLlmSeq) } : {}),
+    };
+    if (workspaceDelta) copyReferencedBlobs(workspaceDelta, sourceReader, writer, copied);
     if (payloadRef && sourceReader.hasBlob(payloadRef)) {
-      const buf = sourceReader.readBlobBytes(payloadRef);
-      writer.putBytes(buf);
-      writer.append(ev.kind, { ...rest, payloadRef }, { ts: ev.ts, durationMs: ev.durationMs });
+      copyReferencedBlobs(payloadRef, sourceReader, writer, copied);
+      writer.append(ev.kind, { ...meta, payloadRef }, { ts: ev.ts, durationMs: ev.durationMs });
     } else if (payload !== undefined) {
-      writer.append(ev.kind, rest, { ts: ev.ts, durationMs: ev.durationMs, payload });
+      copyReferencedBlobs(payload, sourceReader, writer, copied);
+      writer.append(ev.kind, meta, { ts: ev.ts, durationMs: ev.durationMs, payload });
     } else {
-      writer.append(ev.kind, rest, { ts: ev.ts, durationMs: ev.durationMs });
+      writer.append(ev.kind, meta, { ts: ev.ts, durationMs: ev.durationMs });
     }
   }
   writer.finalize();

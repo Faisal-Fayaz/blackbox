@@ -34,6 +34,7 @@ export const BLACKBOX_COMMANDS = [
   "regress",
   "shrink",
   "pack",
+  "share",
   "unpack",
   "report",
   "export-tooldrift",

@@ -63,6 +63,25 @@ node bin/blackbox.js regress fixtures/cases/retry-auth-guard -- node fixtures/ca
 - Every text, JSON, Markdown, and SARIF result marks fresh regression runs with `executionMode: "regression"` and `executedFresh: true` (distinct from static audits of past runs), records runner/case/code versions, and discards temporary workspaces and cassettes by default.
 - Use `mode: regress` in [action.yml](action.yml) or copy the pinned-SHA pull-request template at [docs/regression-ci.yml](docs/regression-ci.yml).
 
+## Share a reviewed public incident report
+
+Preview everything that exists in a recording before creating any public artifact:
+
+```bash
+blackbox share <run> --preview
+blackbox share <run> --out ./public-report
+```
+
+`share` keeps full recordings local by default and never uploads automatically. Without approval flags, it writes a **view-only** structural bundle (`bundle.bbx.gz`), HTML report, Markdown summary, and SARIF report from a small allowlist — replacing tool names (`tool_1`), file paths (`file_1`), and policy rules (`rule_1`) with placeholders while stripping raw prompts, nested argument keys, results, file contents, media bytes, URLs, commands, working directories, source IDs, timestamps, signatures, and metadata. Approve individual identifiers only when needed with `--allow-tool`, `--allow-path`, `--allow-rule`, or `--allow-label`.
+
+Minimize a reproducing failure before sharing or committing a regression case:
+
+```bash
+blackbox shrink <run> --spec guard.json --out ./shrunk-run
+```
+
+`shrink --spec` preserves prerequisite tool listings, session lifecycle events, and workspace snapshots, copies referenced blobs, records distinct derived provenance, and round-trip verifies the written cassette on disk. Pass `--scrub-bodies` when you only want a structural view-only explanation.
+
 ## Open a session from your project
 
 Install with `npm install -g blackbox-agent` or replace `blackbox` with `node bin/blackbox.js` in this checkout.
@@ -246,8 +265,8 @@ From that same cassette you can also:
 | | `blackbox assert <cassette> --spec <assertions.json>` |
 | | `blackbox generate-check [run] [--seq <n>] [--path <rel>] [--rule workspace\|error\|tool\|taint] [--require-tool <t>] [--require-change <p>] [--out <spec.json>]` |
 | | `blackbox regress <caseDir> [--format text\|markdown\|json\|sarif] [--sarif-out <file>] [--md-out <file>] [--live] -- <runner-cmd> [args...]` |
-| | `blackbox shrink <cassette> [--policy <p>] [--policy-cmd <c>] [--taint] [--error] --out <dir>` |
-| | `blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies]` · `blackbox unpack <bundle.bbx.gz> --out <dir>` |
+| | `blackbox shrink [run] [--spec <assertions.json>] [--policy <p>] [--policy-cmd <c>] [--taint] [--error] [--scrub-bodies] --out <dir>` |
+| | `blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies \| --public]` · `blackbox share [run] [--preview \| --out <dir>]` · `blackbox unpack <bundle.bbx.gz> --out <dir>` |
 | **Interop & Bench** | `blackbox import <file> \| --latest [auto\|claude-code\|codex] [--redact-pii]` |
 | | `blackbox export <atif\|otel\|evals\|md\|tooldrift\|toolwall> [run] [--push <url>] [--out <file>]` |
 | | `blackbox keygen [--out <dir>]` · `blackbox sign [run] --key <priv.pem>` · `blackbox verify [run] [--pubkey <pub.pem>]` |

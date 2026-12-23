@@ -287,8 +287,8 @@ export function renderHtmlReport(reader, replayReport = null, options = {}) {
 
   const cost = estimateRunCost(reader, options.priceTable);
   let signatureSummary = null;
-  const sigPath = join(reader.dir, SIGNATURE_FILE);
-  if (existsSync(sigPath)) {
+  const sigPath = reader.dir ? join(reader.dir, SIGNATURE_FILE) : null;
+  if (sigPath && existsSync(sigPath)) {
     try {
       const sigDoc = JSON.parse(readFileSync(sigPath, "utf8"));
       signatureSummary = {
