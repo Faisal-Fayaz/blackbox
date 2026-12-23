@@ -236,6 +236,9 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
       tool: ev.tool ?? null,
       model: ev.model ?? null,
       isError: Boolean(ev.isError),
+      processExitCode: ev.processExitCode ?? null,
+      exitCodeSource: ev.exitCodeSource ?? null,
+      incomplete: ev.incomplete ?? null,
       durationMs: ev.durationMs ?? null,
       causedByLlmSeq: ev.causedByLlmSeq ?? null,
       workspaceDelta: ev.workspaceDelta ?? null,
@@ -253,6 +256,8 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
       ok: rep.ok,
       runId: rep.runId,
       tainted: rep.tainted,
+      status: rep.status ?? "fail",
+      gaps: rep.gaps?.slice(0, 20) ?? [],
       rugPullCount: rep.rugPullCount ?? 0,
       counts: rep.counts,
       findings: rep.findings?.slice(0, 20).map((f) => ({

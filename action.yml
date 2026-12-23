@@ -27,7 +27,7 @@ inputs:
     required: false
     default: ""
   format:
-    description: "Output format (text | markdown | json | sarif)"
+    description: "check/assert use text, json or sarif. taint also allows markdown. replay uses text, markdown or json."
     required: false
     default: ""
   sarif-out:
@@ -41,7 +41,7 @@ inputs:
   min-severity:
     description: "Minimum taint severity (medium | high | critical)"
     required: false
-    default: "medium"
+    default: ""
 
 outputs:
   sarif-file:
@@ -57,66 +57,76 @@ runs:
     - id: run
       name: Run blackbox
       shell: bash
+      env:
+        BBX_MODE: ${{ inputs.mode }}
+        BBX_CASSETTE: ${{ inputs.cassette }}
+        BBX_POLICY: ${{ inputs.policy }}
+        BBX_SPEC: ${{ inputs.assertions }}
+        BBX_INTERVENE: ${{ inputs.intervene }}
+        BBX_PUBKEY: ${{ inputs.pubkey }}
+        BBX_FORMAT: ${{ inputs.format }}
+        BBX_SARIF: ${{ inputs.sarif-out }}
+        BBX_MD: ${{ inputs.md-out }}
+        BBX_SEVERITY: ${{ inputs.min-severity }}
       run: |
         set -euo pipefail
-        BIN="${{ github.action_path }}/bin/blackbox.js"
-        CASSETTE="${{ inputs.cassette }}"
-
-        if [ -n "${{ inputs.md-out }}" ]; then
-          node "$BIN" show "$CASSETTE" --md > "${{ inputs.md-out }}"
-          echo "md-file=${{ inputs.md-out }}" >> "$GITHUB_OUTPUT"
+        fail() { printf 'blackbox: %s\n' "$1" >&2; exit 1; }
+        bin="$GITHUB_ACTION_PATH/bin/blackbox.js"
+        [[ -n "$BBX_CASSETTE" ]] || fail "cassette is required"
+        for file in "$BBX_SARIF" "$BBX_MD"; do
+          [[ "$file" != *$'\n'* && "$file" != *$'\r'* ]] || fail "Invalid output path"
+        done
+        if [[ -n "$BBX_SARIF" ]]; then
+          [[ "$BBX_MODE" == check || "$BBX_MODE" == taint ]] || fail "sarif-out requires check or taint"
+          [[ -z "$BBX_FORMAT" || "$BBX_FORMAT" == sarif ]] || fail "sarif-out conflicts with format"
+          [[ "$BBX_SARIF" != "$BBX_MD" ]] || fail "Choose distinct report paths"
+          BBX_FORMAT=sarif
         fi
-
-        if [ -n "${{ inputs.sarif-out }}" ]; then
-          set +e
-          if [ "${{ inputs.mode }}" = "taint" ]; then
-            node "$BIN" taint "$CASSETTE" --min-severity "${{ inputs.min-severity }}" --format sarif --fail-on-taint > "${{ inputs.sarif-out }}"
-          else
-            ARGS=(check "$CASSETTE" --format sarif)
-            if [ -n "${{ inputs.policy }}" ]; then ARGS+=(--policy "${{ inputs.policy }}"); fi
-            if [ -n "${{ inputs.assertions }}" ]; then ARGS+=(--spec "${{ inputs.assertions }}"); fi
-            node "$BIN" "${ARGS[@]}" > "${{ inputs.sarif-out }}"
-          fi
-          RC=$?
-          set -e
-          echo "sarif-file=${{ inputs.sarif-out }}" >> "$GITHUB_OUTPUT"
-          exit $RC
-        fi
-
-        case "${{ inputs.mode }}" in
-          verify)
-            ARGS=(verify "$CASSETTE")
-            if [ -n "${{ inputs.pubkey }}" ]; then ARGS+=(--pubkey "${{ inputs.pubkey }}"); fi
-            node "$BIN" "${ARGS[@]}"
-            ;;
-          check)
-            ARGS=(check "$CASSETTE")
-            if [ -n "${{ inputs.policy }}" ]; then ARGS+=(--policy "${{ inputs.policy }}"); fi
-            if [ -n "${{ inputs.assertions }}" ]; then ARGS+=(--spec "${{ inputs.assertions }}"); fi
-            if [ -n "${{ inputs.format }}" ]; then ARGS+=(--format "${{ inputs.format }}"); fi
-            node "$BIN" "${ARGS[@]}"
-            ;;
+        [[ -z "$BBX_SPEC" || "$BBX_MODE" == check || "$BBX_MODE" == assert ]] || fail "assertions requires check or assert"
+        [[ -z "$BBX_POLICY" || "$BBX_MODE" == check || "$BBX_MODE" == replay ]] || fail "policy requires check or replay"
+        [[ -z "$BBX_INTERVENE" || "$BBX_MODE" == replay ]] || fail "intervene requires replay"
+        [[ -z "$BBX_PUBKEY" || "$BBX_MODE" == verify ]] || fail "pubkey requires verify"
+        [[ -z "$BBX_SEVERITY" || "$BBX_MODE" == taint ]] || fail "min-severity requires taint"
+        args=("$BBX_MODE" "--cassette=$BBX_CASSETTE")
+        case "$BBX_MODE" in
+          check) ;;
+          verify) ;;
+          assert) [[ -n "$BBX_SPEC" ]] || fail "assert requires assertions" ;;
           taint)
-            FMT="${{ inputs.format }}"
-            if [ -z "$FMT" ]; then FMT="markdown"; fi
-            node "$BIN" taint "$CASSETTE" --min-severity "${{ inputs.min-severity }}" --format "$FMT" --fail-on-taint
-            ;;
-          assert)
-            node "$BIN" assert "$CASSETTE" --spec "${{ inputs.assertions }}"
+            args+=("--min-severity=${BBX_SEVERITY:-medium}" --fail-on-taint)
+            BBX_FORMAT="${BBX_FORMAT:-markdown}"
             ;;
           replay)
-            FMT="${{ inputs.format }}"
-            if [ -z "$FMT" ]; then FMT="markdown"; fi
-            ARGS=(replay --cassette "$CASSETTE" --format "$FMT" --fail-on-divergence)
-            if [ -n "${{ inputs.intervene }}" ]; then ARGS+=(--intervene "${{ inputs.intervene }}"); fi
-            if [ -n "${{ inputs.policy }}" ]; then ARGS+=(--policy "${{ inputs.policy }}"); fi
-            node "$BIN" "${ARGS[@]}"
+            args+=(--fail-on-divergence)
+            BBX_FORMAT="${BBX_FORMAT:-markdown}"
             ;;
           md)
-            node "$BIN" show "$CASSETTE" --md
+            [[ -z "$BBX_FORMAT" || "$BBX_FORMAT" == markdown ]] || fail "md requires markdown"
+            args=(show "--cassette=$BBX_CASSETTE" --md)
+            BBX_FORMAT=""
             ;;
-          *)
-            echo "Unknown mode: ${{ inputs.mode }}" >&2
-            exit 1
-            ;;
+          *) fail "Unknown mode" ;;
         esac
+        if [[ -n "$BBX_POLICY" ]]; then args+=("--policy=$BBX_POLICY"); fi
+        if [[ -n "$BBX_SPEC" ]]; then args+=("--spec=$BBX_SPEC"); fi
+        if [[ -n "$BBX_INTERVENE" ]]; then args+=("--intervene=$BBX_INTERVENE"); fi
+        if [[ -n "$BBX_PUBKEY" ]]; then args+=("--pubkey=$BBX_PUBKEY"); fi
+        if [[ -n "$BBX_FORMAT" ]]; then args+=("--format=$BBX_FORMAT"); fi
+
+        rc=0
+        if [[ -n "$BBX_SARIF" ]]; then
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          node "$bin" "${args[@]}" > "$report" || rc=$?
+          if [[ -s "$report" ]]; then
+            cp -- "$report" "$BBX_SARIF"
+            printf 'sarif-file=%s\n' "$BBX_SARIF" >> "$GITHUB_OUTPUT"
+          fi
+        else
+          node "$bin" "${args[@]}" || rc=$?
+        fi
+        if [[ -n "$BBX_MD" && "$rc" != 1 && "$rc" != 2 ]]; then
+          node "$bin" show "--cassette=$BBX_CASSETTE" --md > "$BBX_MD"
+          printf 'md-file=%s\n' "$BBX_MD" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$rc"

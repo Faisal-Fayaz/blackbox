@@ -26,7 +26,7 @@ export function resolveRunRef(ref, rootOverride = null) {
   if (!ref || ref === "last" || ref === "latest") {
     if (runs.length === 0) {
       throw new Error(
-        `No recorded runs in ${root}. Record one with: blackbox rec -- <mcp-cmd>`,
+        `No recorded runs in ${root}. Try blackbox demo or record with blackbox rec -- <mcp-cmd>`,
       );
     }
     return runs[0].dir;

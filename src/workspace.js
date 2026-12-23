@@ -62,6 +62,7 @@ function listCandidateFiles(root, ignoredDirs, maxFiles) {
   } catch {
     const files = [];
     let truncated = false;
+    let unreadable = 0;
     function walk(dir) {
       if (files.length >= maxFiles) {
         truncated = true;
@@ -73,6 +74,7 @@ function listCandidateFiles(root, ignoredDirs, maxFiles) {
           a.name.localeCompare(b.name),
         );
       } catch {
+        unreadable++;
         return;
       }
       for (const entry of entries) {
@@ -90,7 +92,7 @@ function listCandidateFiles(root, ignoredDirs, maxFiles) {
       }
     }
     walk(root);
-    return { source: "walk", files, truncated };
+    return { source: "walk", files, truncated, unreadable };
   }
 }
 
@@ -119,6 +121,7 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
   const listing = listCandidateFiles(root, ignoredDirs, maxFiles);
   source = listing.source;
   if (listing.truncated) skipped.truncated = true;
+  if (listing.unreadable) skipped.unreadable = listing.unreadable;
 
   let count = 0;
   for (const rel of listing.files) {
@@ -127,7 +130,9 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
     let st;
     try {
       st = lstatSync(fullPath);
-    } catch {
+    } catch (err) {
+      // A tracked deletion is expected in a git workspace.
+      if (err.code !== "ENOENT") skipped.unreadable = (skipped.unreadable ?? 0) + 1;
       continue;
     }
     if (st.isSymbolicLink()) {

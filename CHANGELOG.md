@@ -2,6 +2,30 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 0.8.0 — Unreleased
+
+- Added shared read-only investigation model (`src/investigation.js`) consumed consistently across CLI text/JSON, Markdown summaries, CI SARIF properties, and HTML reports, with explicit `recorded`, `inferred`, and `simulated` basis labels, rule IDs, event references, coverage gaps, and suggested next checks.
+- Redesigned the self-contained offline HTML report (`src/report-view/`) with summary-first layout, turn-grouped timeline, pagination (up to 80 rendered rows for large runs), search and status filters, jump controls, keyboard navigation, `#event-N` permalinks, lazy raw JSON expansion, branch comparison modal, run details modal, and copy-only suggested check previews.
+- Upgraded `diff` (`src/alignment.js`, `src/replay-engine.js`) with unique shared-ID matching and bounded-window normalized-input alignment (`--align auto`, default) so an inserted retry appears as one addition and parallel calls stay paired when results return out of order. Repeated ambiguous inputs are labeled explicitly; `--align position` keeps legacy positional comparison.
+- Kept Playwright outside runtime dependencies via optional browser QA (`scripts/test-report.mjs`). On a synthetic 10,000-event report (Node `v24.22.0`, Chrome `159.0.8154.58`, Ryzen 7 4800H): `7,278,047` bytes, `334 ms` generate, `231–366 ms` initial load, and `22–36 ms` filter interactions.
+
+## 0.7.0 — Unreleased
+
+- Added `blackbox demo [--launch]` with a bundled local MCP server, disposable workspace, observed auth diff, simulated denial and offline HTML report. The demo leaves real recordings untouched. `npm run demo:fixtures` now creates the fixed source fixture and refuses to replace it.
+- Added `open --latest codex|claude-code`, explicit JSONL paths, `--preview` and `--project`. The CLI favors the current project and requires an explicit choice when candidates are ambiguous.
+- Codex and Claude Code imports preserve user text, source lines and identifiers, request order, paired results, interruption markers and coverage counts. Re-import original transcripts for these fields. Review imported user prompts before sharing.
+- Strict MCP replay respects request order and returns an error for an incomplete result. Reports distinguish transcript evidence from filesystem snapshots.
+- The package test runs the quickstart twice with offline npx, checks the installed CLI and opens both agents' synthetic transcripts in a mock home.
+
+### Check and reporting fixes carried forward from the 0.6.2 candidate
+
+- `check` now evaluates both `--policy` and `--spec`, including from the composite Action. Relative policy references use the spec directory. Invalid and conflicting inputs fail explicitly.
+- Integrity checks are mandatory. Verification failures exit 2. Required checks with missing evidence exit 5 and report `insufficient_evidence` alongside the existing boolean result. Re-import older Claude Code and Codex transcripts to capture missing calls and process exits.
+- Text, JSON, SARIF and reports distinguish tool errors, process status and incomplete calls. HTML reports show whether a trusted public key verified the signature.
+- Scrubbed bundles omit snapshot references and common source metadata. Review remaining metadata before sharing. Live forks provide a working directory and may inherit credentials and network access.
+- Composite Action inputs use environment variables. Specs and recipes cannot launch embedded policy commands. Use the explicit `--policy-cmd` flag for trusted commands.
+- Added a local Action CI job and offline npm package checks before release.
+
 ## 0.6.1 — 2026-12-20
 
 - Preserved `signature.json` across `pack`/`unpack` `.bbx.gz` bundles (`src/bundle.js`) while omitting stale signatures on `--scrub-bodies` re-chaining; updated `pack`/`unpack` CLI summaries to note signed bundles.

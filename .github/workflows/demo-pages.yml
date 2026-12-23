@@ -1,0 +1,40 @@
+name: Publish synthetic demo
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build and test the isolated sample
+        run: |
+          node --test test/phase2-demo.test.js
+          npm run demo:site
+          mkdir -p "$RUNNER_TEMP/sample"
+          cp docs/demo/index.html "$RUNNER_TEMP/sample/index.html"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/sample
+
+  deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4

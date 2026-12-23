@@ -41,6 +41,7 @@ jobs:
       - name: Run tests and frozen scorecard
         run: |
           npm test
+          npm run test:package
           npm run demo
           node bin/blackbox.js scorecard --format markdown
 

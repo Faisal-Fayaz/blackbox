@@ -1,4 +1,5 @@
 export const BLACKBOX_COMMANDS = [
+  "demo",
   "rec",
   "ls",
   "show",

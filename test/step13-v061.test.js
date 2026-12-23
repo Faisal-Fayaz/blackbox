@@ -38,17 +38,22 @@ function runAction(inputs, tmpDir) {
     format: "",
     "sarif-out": "",
     "md-out": "",
-    "min-severity": "medium",
+    "min-severity": "",
   };
   const vals = { ...defaults, ...inputs };
-  const script = extractActionScript()
-    .replaceAll("${{ github.action_path }}", REPO_ROOT)
-    .replace(/\$\{\{ inputs\.([a-z-]+) \}\}/g, (_, k) => vals[k] ?? "");
+  const script = extractActionScript();
+  assert.ok(!script.includes("${{"), "Action inputs must stay outside the shell script");
+  const env = { ...process.env, GITHUB_ACTION_PATH: REPO_ROOT };
+  const yml = readFileSync(join(REPO_ROOT, "action.yml"), "utf8");
+  for (const [, key, input] of yml.matchAll(/(BBX_[A-Z_]+): \$\{\{ inputs\.([a-z-]+) \}\}/g)) {
+    env[key] = vals[input];
+  }
   const ghOut = join(tmpDir, `gh-out-${Math.random().toString(16).slice(2)}.txt`);
   writeFileSync(ghOut, "");
   const res = spawnSync("bash", ["-c", script], {
     encoding: "utf8",
-    env: { ...process.env, GITHUB_OUTPUT: ghOut },
+    cwd: tmpDir,
+    env: { ...env, GITHUB_OUTPUT: ghOut },
   });
   return { ...res, output: readFileSync(ghOut, "utf8") };
 }
@@ -182,4 +187,37 @@ test("action.yml composite script handles verify+pubkey, check+sarif-out+md-out,
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Action combines both checks and forwards literal paths with and without SARIF", (t) => {
+  const dir = makeTmp("combined");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cassette = join(dir, 'run with "quotes" and $HOME');
+  const w = new CassetteWriter(cassette);
+  w.append("mcp.tool_call", { tool: "write_file", isError: false },
+    { payload: { arguments: { path: "config/auth.json" }, result: { ok: true } } });
+  w.finalize();
+  const assertions = join(dir, "assertions.json");
+  writeFileSync(assertions, JSON.stringify({ noErrors: true }));
+  const inputs = { cassette, policy: resolve("fixtures/demo-policy.json"), assertions };
+  const text = runAction(inputs, dir);
+  assert.equal(text.status, 5, text.stderr);
+  assert.match(text.stdout, /deny-config-write/);
+  const sarif = join(dir, "result file.sarif");
+  const md = join(dir, "report.md");
+  const res = runAction({ ...inputs, "sarif-out": sarif, "md-out": md }, dir);
+  assert.equal(res.status, 5, res.stderr);
+  const results = JSON.parse(readFileSync(sarif, "utf8")).runs[0].results;
+  assert.equal(results[0].ruleId, "blackbox/check/policy");
+  assert.match(readFileSync(md, "utf8"), /incident summary/);
+  assert.match(res.output, /sarif-file=/);
+  for (const bad of [
+    { mode: "verify", "sarif-out": sarif },
+    { mode: "assert" }, { mode: "replay", policy: inputs.policy, intervene: assertions },
+    { mode: "taint", "min-severity": "typo" }, { mode: "check", pubkey: "ignored" },
+    { mode: "check", format: "markdown" }, { mode: "verify", assertions },
+    { mode: "replay", format: "sarif" }, { mode: "md", "md-out": "a\nb" },
+    { mode: "check", format: "json", "sarif-out": sarif }, { mode: "check", "md-out": md, "sarif-out": md },
+  ]) assert.equal(runAction({ cassette, ...bad }, dir).status, 1, JSON.stringify(bad));
+  assert.equal(runAction({ cassette: "" }, dir).status, 1);
 });

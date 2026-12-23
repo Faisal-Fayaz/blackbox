@@ -1,9 +1,10 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 
 import { CassetteWriter, generateRunId } from "./cassette.js";
 import { importToolwallLog } from "./hook-recorder.js";
+import { ingestTranscript } from "./transcripts.js";
 import { BLACKBOX_VERSION } from "./version.js";
 
 /**
@@ -58,60 +59,99 @@ export function detectSessionFormat(rawText) {
   throw new Error("Could not detect format (supported: claude-code, codex, atif, toolwall).");
 }
 
-/**
- * Locate the most recently modified local Claude Code or Codex CLI JSONL
- * session transcript so users can run `blackbox import --latest`.
- */
+// Discovery reads a bounded header only. Never include transcript text in the preview.
+export function sessionPreview(filePath) {
+  const path = resolve(filePath);
+  const fd = openSync(path, "r");
+  try {
+    const { size, mtimeMs } = fstatSync(fd);
+    const buf = Buffer.alloc(Math.min(size, 128 * 1024));
+    const header = buf.toString("utf8", 0, readSync(fd, buf));
+    const format = detectSessionFormat(header);
+    if (!["codex", "claude-code"].includes(format)) {
+      throw new Error("Expected a Codex or Claude Code transcript. Use blackbox import for other formats.");
+    }
+    let project = null;
+    for (const line of header.split(/\r?\n/)) {
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      const dir = format === "claude-code" ? rec?.cwd :
+        ["session_meta", "turn_context"].includes(rec?.type) ? rec.payload?.cwd ?? rec.cwd : null;
+      if (typeof dir === "string" && isAbsolute(dir)) {
+        project = resolve(dir);
+        break;
+      }
+    }
+    return { path, mtimeMs, size, format, project };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function describeSession(session) {
+  const { format, project, mtimeMs, path, size } = session;
+  return format + " · " + JSON.stringify(project ?? "unknown project") +
+    " · modified " + new Date(mtimeMs).toISOString() + " · " + size + " bytes\n  " + JSON.stringify(path);
+}
+
 export function findLatestLocalSession(agent = "auto", options = {}) {
   const home = options.homeDir ?? homedir();
   const roots = [];
-  if (agent === "auto" || agent === "claude-code" || agent === "claude") {
+  if (["auto", "claude-code", "claude"].includes(agent)) {
     roots.push({ dir: join(home, ".claude", "projects"), format: "claude-code" });
   }
-  if (agent === "auto" || agent === "codex") {
+  if (["auto", "codex"].includes(agent)) {
     roots.push({ dir: join(home, ".codex", "sessions"), format: "codex" });
   }
-  if (roots.length === 0) {
-    throw new Error(`Unsupported agent for --latest: ${agent} (expected auto|claude-code|codex).`);
-  }
+  if (!roots.length) throw new Error("Unsupported agent for --latest. Choose auto, codex or claude-code.");
 
-  const walk = (dir, out, depth = 0) => {
-    if (depth > 6 || !existsSync(dir)) return;
-    let entries = [];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+  const found = [];
+  function walk(dir, format, depth = 0) {
+    if (depth > 6) return;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
-      const full = join(dir, ent.name);
-      if (ent.isDirectory()) {
-        walk(full, out, depth + 1);
+      const path = join(dir, ent.name);
+      if (ent.isDirectory() && ent.name !== "subagents") {
+        walk(path, format, depth + 1);
       } else if (ent.isFile() && ent.name.endsWith(".jsonl")) {
         try {
-          const st = statSync(full);
-          out.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
+          const item = sessionPreview(path);
+          if (item.format === format) found.push(item);
         } catch {
-          // ignore unreadable entries
+          // Ignore unreadable files and unrelated JSONL logs.
         }
       }
     }
-  };
+  }
+  for (const root of roots) walk(root.dir, root.format);
+  if (!found.length) {
+    throw new Error("No readable local " + agent + " sessions found. Try blackbox demo or open an explicit transcript.");
+  }
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
+  // Preserve the chronological lookup for callers without a project context.
+  if (!options.cwd && !options.project) return found[0];
 
-  let best = null;
-  for (const r of roots) {
-    const found = [];
-    walk(r.dir, found);
-    for (const item of found) {
-      if (!best || item.mtimeMs > best.mtimeMs) {
-        best = { ...item, format: r.format };
-      }
-    }
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const nearest = found.map(s => s.project)
+    .filter(p => p && (cwd === p || cwd.startsWith(p + sep)))
+    .sort((a, b) => b.length - a.length)[0];
+  const target = options.project ? resolve(cwd, options.project) : nearest;
+  const candidates = target ? found.filter(s => s.project === target) : found;
+  if (!candidates.length) throw new Error("No matching transcripts in " + JSON.stringify(target) + ". Try blackbox demo.");
+  const projects = new Map();
+  for (const item of candidates) {
+    const key = item.project ?? item.path;
+    if (!projects.has(key)) projects.set(key, item);
   }
-  if (!best) {
-    throw new Error(`No local ${agent} session transcripts found under ${roots.map((r) => r.dir).join(", ")}.`);
+  const tied = candidates.filter(s => s.mtimeMs === candidates[0].mtimeMs);
+  if (projects.size > 1 || tied.length > 1) {
+    const choices = projects.size > 1 ? [...projects.values()] : tied;
+    throw new Error("Ambiguous sessions. Select --project <directory> or pass the exact file path.\n" +
+      choices.slice(0, 10).map(describeSession).join("\n") +
+      (choices.length > 10 ? "\n… and " + (choices.length - 10) + " more" : ""));
   }
-  return best;
+  return candidates[0];
 }
 
 /**
@@ -123,6 +163,7 @@ export function importSessionFile(options) {
     filePath,
     format = "auto",
     outDir,
+    runsRoot,
     runId = null,
     label = null,
     redact = true,
@@ -143,8 +184,14 @@ export function importSessionFile(options) {
     };
   }
 
+  if (!["claude-code", "codex", "atif-json", "atif-jsonl"].includes(detected)) {
+    throw new Error("Unsupported import format: " + detected);
+  }
   const effectiveRunId = runId ?? generateRunId(detected.replace("-json", "").replace("-jsonl", ""));
-  const targetDir = outDir ? resolve(outDir) : join(process.cwd(), ".blackbox", "runs", effectiveRunId);
+  const targetDir = outDir ? resolve(outDir) : resolve(runsRoot ?? ".blackbox/runs", effectiveRunId);
+  if (existsSync(join(targetDir, "manifest.json")) || existsSync(join(targetDir, "tape.jsonl"))) {
+    throw new Error("Recording already exists. Choose a fresh import directory.");
+  }
   const writer = new CassetteWriter(targetDir, {
     runId: effectiveRunId,
     mode: `${detected}-import`,
@@ -156,206 +203,12 @@ export function importSessionFile(options) {
 
   writer.append("session.start", { transport: `${detected}-import`, sourcePath: fullPath });
 
-  let imported = 0;
-  if (detected === "claude-code") {
-    imported = ingestClaudeCode(raw, writer);
-  } else if (detected === "codex") {
-    imported = ingestCodex(raw, writer);
-  } else if (detected === "atif-json" || detected === "atif-jsonl") {
-    imported = ingestAtif(raw, detected === "atif-json", writer);
-  } else {
-    throw new Error(`Unsupported import format: ${detected}`);
-  }
-
-  writer.append("session.end", { imported });
+  const { imported, summary } = detected === "claude-code" || detected === "codex"
+    ? ingestTranscript(raw, detected, writer)
+    : { imported: ingestAtif(raw, detected === "atif-json", writer) };
+  writer.append("session.end", { imported, tracksIncompleteCalls: true, ...(summary ? { importSummary: summary } : {}) });
   writer.finalize();
-  return { format: detected, dir: targetDir, imported, manifest: writer.manifest };
-}
-
-function extractBlockText(content) {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((item) => {
-        if (typeof item === "string") return item;
-        if (item && typeof item === "object" && typeof item.text === "string") return item.text;
-        return JSON.stringify(item ?? "");
-      })
-      .join("\n");
-  }
-  return JSON.stringify(content ?? "");
-}
-
-function ingestClaudeCode(raw, writer) {
-  const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  const pendingTools = new Map();
-  let lastLlmSeq = null;
-  let count = 0;
-
-  for (const line of lines) {
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const ts = rec.timestamp ?? undefined;
-    const msg = rec.message;
-    if (!msg) continue;
-
-    if (rec.type === "assistant") {
-      const blocks = Array.isArray(msg.content) ? msg.content : [{ type: "text", text: String(msg.content ?? "") }];
-      const text = blocks.filter((b) => b?.type === "text").map((b) => b.text).join("\n");
-      const toolCalls = blocks
-        .filter((b) => b?.type === "tool_use")
-        .map((b) => ({ id: b.id ?? null, name: b.name ?? "unknown", arguments: b.input ?? {} }));
-
-      // Skip pure thinking-only split blocks unless they carry token usage.
-      if (!text && toolCalls.length === 0 && !msg.usage) continue;
-
-      const ev = writer.append(
-        "llm.call",
-        {
-          provider: "anthropic",
-          model: msg.model ?? null,
-          status: 200,
-          toolCallCount: toolCalls.length,
-          ...(rec.requestId ? { requestId: rec.requestId } : {}),
-          ...(msg.usage ? { usage: msg.usage } : {}),
-        },
-        { ts, payload: { response: { text }, toolCalls } },
-      );
-      lastLlmSeq = ev.seq;
-      count++;
-      for (const tc of toolCalls) {
-        if (tc.id) pendingTools.set(tc.id, { ...tc, causedByLlmSeq: ev.seq });
-      }
-    } else if (rec.type === "user" && Array.isArray(msg.content)) {
-      for (const b of msg.content) {
-        if (b?.type !== "tool_result") continue;
-        const call = pendingTools.get(b.tool_use_id) ?? {
-          id: b.tool_use_id ?? null,
-          name: "unknown",
-          arguments: {},
-          causedByLlmSeq: lastLlmSeq,
-        };
-        pendingTools.delete(b.tool_use_id);
-        const resultText = extractBlockText(b.content);
-        writer.append(
-          "mcp.tool_call",
-          {
-            tool: call.name,
-            isError: Boolean(b.is_error),
-            ...(call.causedByLlmSeq !== null ? { causedByLlmSeq: call.causedByLlmSeq } : {}),
-            ...(call.id ? { causedByToolCallId: call.id } : {}),
-          },
-          {
-            ts,
-            payload: {
-              arguments: call.arguments,
-              result: { content: [{ type: "text", text: resultText }], isError: Boolean(b.is_error) },
-            },
-          },
-        );
-        count++;
-      }
-    }
-  }
-  return count;
-}
-
-function ingestCodex(raw, writer) {
-  const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  const parsed = [];
-  const usageQueue = [];
-  for (const line of lines) {
-    try {
-      const rec = JSON.parse(line);
-      parsed.push(rec);
-      if (rec?.type === "token_usage_record" && rec.payload?.usage) {
-        usageQueue.push({
-          model: rec.payload.model ?? null,
-          usage: rec.payload.usage,
-          consumed: false,
-        });
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  const pendingCalls = new Map();
-  let lastLlmSeq = null;
-  let currentModel = null;
-  let count = 0;
-
-  for (const rec of parsed) {
-    const ts = rec.timestamp ?? undefined;
-    const p = rec.payload ?? rec;
-    if (rec.type === "session_meta") {
-      if (p.model) currentModel = p.model;
-      writer.setMetadata({
-        codexSessionId: p.id ?? p.session_id ?? null,
-        model: currentModel,
-        ...(p.cli_version ? { cliVersion: p.cli_version } : {}),
-      });
-      continue;
-    }
-    if (rec.type === "turn_context") {
-      if (p.model) currentModel = p.model;
-      continue;
-    }
-    if (rec.type === "token_usage_record") {
-      if (p.model) currentModel = p.model;
-      continue;
-    }
-    if (p.type === "message" && p.role === "assistant") {
-      const text = Array.isArray(p.content)
-        ? p.content.map((c) => c.text ?? "").join("\n")
-        : String(p.content ?? "");
-      const model = p.model ?? currentModel;
-      const usageSlot = usageQueue.find((u) => !u.consumed && (!u.model || !model || u.model === model));
-      if (usageSlot) usageSlot.consumed = true;
-      const ev = writer.append(
-        "llm.call",
-        {
-          provider: "openai",
-          model,
-          status: 200,
-          toolCallCount: 0,
-          ...(usageSlot ? { usage: usageSlot.usage } : {}),
-        },
-        { ts, payload: { response: { text }, toolCalls: [] } },
-      );
-      lastLlmSeq = ev.seq;
-      count++;
-    } else if (p.type === "function_call" || p.type === "custom_tool_call") {
-      let args = p.arguments ?? p.input ?? {};
-      if (typeof args === "string") {
-        try { args = JSON.parse(args); } catch { args = { raw: args }; }
-      }
-      pendingCalls.set(p.call_id, { id: p.call_id, name: p.name ?? "unknown", arguments: args, causedByLlmSeq: lastLlmSeq });
-    } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
-      const call = pendingCalls.get(p.call_id) ?? { id: p.call_id, name: "unknown", arguments: {}, causedByLlmSeq: lastLlmSeq };
-      pendingCalls.delete(p.call_id);
-      const outText = extractBlockText(p.output);
-      writer.append(
-        "mcp.tool_call",
-        {
-          tool: call.name,
-          isError: false,
-          ...(call.causedByLlmSeq !== null ? { causedByLlmSeq: call.causedByLlmSeq } : {}),
-          ...(call.id ? { causedByToolCallId: call.id } : {}),
-        },
-        {
-          ts,
-          payload: { arguments: call.arguments, result: { content: [{ type: "text", text: outText }] } },
-        },
-      );
-      count++;
-    }
-  }
-  return count;
+  return { format: detected, dir: targetDir, imported, manifest: writer.manifest, summary };
 }
 
 function ingestAtif(raw, isJsonObj, writer) {
@@ -384,7 +237,6 @@ function ingestAtif(raw, isJsonObj, writer) {
         {
           provider: "atif",
           model: step.model_name ?? null,
-          status: 200,
           toolCallCount: toolCalls.length,
           ...(usage ? { usage } : {}),
         },
@@ -412,6 +264,7 @@ function ingestAtif(raw, isJsonObj, writer) {
         {
           tool: tc.function_name ?? tc.name ?? "unknown",
           isError: Boolean(obs?.is_error),
+          ...(!obs ? { incomplete: "missing result" } : {}),
           ...(llmSeq !== null ? { causedByLlmSeq: llmSeq } : {}),
           ...(id ? { causedByToolCallId: id } : {}),
         },
@@ -419,7 +272,7 @@ function ingestAtif(raw, isJsonObj, writer) {
           ts: step.timestamp,
           payload: {
             arguments: tc.arguments ?? {},
-            result: { content: [{ type: "text", text: String(obs?.content ?? "") }] },
+            ...(obs ? { result: { content: [{ type: "text", text: String(obs.content ?? "") }] } } : {}),
           },
         },
       );
@@ -481,7 +334,7 @@ export function exportAtif(reader) {
           },
         ],
         observation: {
-          results: [
+          results: ev.incomplete || (pay.result == null && pay.error == null) ? [] : [
             {
               source_call_id: ev.causedByToolCallId ?? `mcp_${ev.seq}`,
               content: resultText,

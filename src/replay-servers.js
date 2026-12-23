@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 import { canonicalJson, diffJson } from "./canonical.js";
+import { toolEvidence } from "./evidence.js";
 import { loadRecipe } from "./replay-engine.js";
 
 /**
@@ -48,9 +49,8 @@ export async function runReplayMcpServer(reader, options = {}) {
     toolsPayload = { tools: resolved?.tools ?? [] };
   }
 
-  // Build ordered call tape from recorded mcp.tool_call events.
-  const calls = events
-    .filter((e) => e.kind === "mcp.tool_call")
+  // Match request order, including calls that never produced a usable response.
+  const calls = toolEvidence(reader, events).calls
     .map((e, callIndex) => {
       const p = reader.resolvePayload(e) ?? {};
       return {
@@ -60,7 +60,9 @@ export async function runReplayMcpServer(reader, options = {}) {
         arguments: p.arguments ?? {},
         argsKey: canonicalJson(p.arguments ?? {}),
         result: p.result,
-        error: p.error,
+        error: e.incomplete || p.result == null && !p.error
+          ? { code: -32003, message: "Incomplete recording at #" + e.seq + " (" + (e.incomplete ?? "missing result") + ")" }
+          : p.error,
         consumed: false,
       };
     });
@@ -189,7 +191,7 @@ export async function runReplayMcpServer(reader, options = {}) {
         if (match.error) {
           writeMsg({ jsonrpc: "2.0", id: msg.id, error: match.error });
         } else {
-          writeMsg({ jsonrpc: "2.0", id: msg.id, result: hydrateMediaBlocks(match.result ?? { content: [] }, reader) });
+          writeMsg({ jsonrpc: "2.0", id: msg.id, result: hydrateMediaBlocks(match.result, reader) });
         }
         return;
       }

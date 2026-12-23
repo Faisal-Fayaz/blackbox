@@ -1,5 +1,11 @@
 # Launch Drafts — `blackbox`
 
+## Quickstart for 0.7.0
+
+After the npm release, lead with `npx --yes --package=blackbox-agent -- blackbox demo --launch`. Show the captured file diff at step 8, then run the printed policy check. Explain that the denial is simulated. Keep personal transcripts out of public demos.
+
+For the static sample, run `npm run demo:site` in a clean checkout. Review `docs/demo/index.html` offline and publish only the generated synthetic page when ready. The local demo and the page share the same fixture. The manual **Publish synthetic demo** workflow rebuilds the page and deploys just that HTML file to GitHub Pages. Running it replaces the current Pages site for the repository.
+
 ## Show HN
 
 **Title:** Show HN: Blackbox – Zero-dep flight recorder, taint auditor & replay harness for AI agents
@@ -22,7 +28,7 @@ blackbox open                           # self-contained HTML report (--launch o
 What's inside:
 - **Tamper-evident & signed cassettes:** `manifest.json` + SHA-256 hash-chained `tape.jsonl` + deduplicated blobs (incl. base64 MCP media), optional Ed25519 `keygen` / `sign` / `verify --pubkey`, deterministic write-time `<REDACTED:8hex>` secret redaction, and opt-in `--redact-pii` (emails, SSNs, Luhn-checked cards, phones, IPv4).
 - **Zero-friction capture & import:** MCP stdio and Streamable HTTP/SSE proxies, unbuffered OpenAI (incl. Responses API) / Anthropic SSE proxy, W3C `traceparent` capture, appendable hooks, `wrap-config`, plus `blackbox import --latest` for real Claude Code & Codex CLI JSONL transcripts and ATIF / `toolwall` logs.
-- **Time-travel, fork-and-resume & live tail:** git-aware workspace snapshots, path-jailed `restore`, `blackbox fork --at <seq>` into an isolated sandbox with live handoff, `blackbox watch` with real-time rug-pull & taint alerts, ddmin `shrink`, `.bbx.gz` bundles, and Pareto `bench`.
+- **Time-travel, fork-and-resume & live tail:** git-aware workspace snapshots, path-jailed `restore`, `blackbox fork --at <seq>` with a restored working copy when available and live handoff, `blackbox watch` with real-time rug-pull & taint alerts, ddmin `shrink`, `.bbx.gz` bundles, and Pareto `bench`.
 - **OWASP MCP Top 10 & ecosystem export:** zero-LLM taint lineage (zero-width, URL, base64, multi-hop) + mid-session `tools/list` rug-pull detection (`MCP03`), SARIF 2.1.0 for GitHub Code Scanning, OpenTelemetry GenAI + MCP `OTLP/JSON` (`export otel --push`), `ATIF-v1.5` (`export atif`), eval JSONL (`export evals`), PR-ready Markdown incident summaries (`show --md`), and a root-jailed read-only `blackbox mcp` server (9 tools).
 
 Repo: https://github.com/Faisal-Fayaz/blackbox
@@ -36,9 +42,10 @@ Would love feedback on which agent frameworks, OTel backends, or MCP transports 
 
 ## X / Twitter
 
-Built **blackbox** v0.6.0 — a zero-dep flight recorder & counterfactual replay harness for MCP + LLM agents.
+Built **blackbox** v0.8.0 — a zero-dep flight recorder & counterfactual replay harness for MCP + LLM agents.
 
 • 5-command UX: `rec`, `ls`, `show`, `check`, `replay` (plus `open` for interactive HTML)
+• Summary-first offline HTML report with evidence labels, permalinks, & retry-aware `diff --align auto`
 • Import real Claude Code / Codex transcripts (`blackbox import --latest`) & ATIF
 • Export OTel GenAI+MCP OTLP, SARIF 2.1.0, ATIF-v1.5, eval JSONL, & PR Markdown
 • Ed25519 cassette signing, `<REDACTED:8hex>` secret tags, & opt-in `--redact-pii`

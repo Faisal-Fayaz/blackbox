@@ -1,0 +1,7 @@
+{"type":"permission-mode","permissionMode":"default"}
+{"type":"user","uuid":"u-1","sessionId":"cc-example","cwd":"/examples/checkout","timestamp":"2026-01-03T10:00:00Z","message":{"role":"user","content":"Check the build for dev@example.org. Bearer synthetic0123456789"}}
+{"type":"assistant","uuid":"a-1","parentUuid":"u-1","requestId":"req-1","message":{"id":"msg-1","model":"sample-model","content":[{"type":"tool_use","id":"check","name":"Bash","input":{"command":"npm test"}},{"type":"tool_use","id":"read","name":"Read","input":{"file_path":"package.json"}}]}}
+{"type":"user","uuid":"u-2","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"missing file","is_error":true}]}}
+{"type":"user","uuid":"u-3","toolUseResult":{"exitCode":7},"message":{"content":[{"type":"tool_result","tool_use_id":"check","content":[{"type":"text","text":"Exit code 0\nfailure"}]}]}}
+{"type":"assistant","uuid":"a-2","message":{"id":"msg-2","content":[{"type":"tool_use","id":"pending","name":"Bash","input":{"command":"npm run build"}}]}}
+{"type":"user","uuid":"u-4","message":{"content":[{"type":"text","text":"Stop here."}]}}

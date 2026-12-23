@@ -22,7 +22,7 @@ export function runBench(cassetteDirs, options = {}) {
 
     const toolCalls = events.filter((e) => e.kind === "mcp.tool_call");
     const llmCalls = events.filter((e) => e.kind === "llm.call");
-    const errors = toolCalls.filter((e) => e.isError).length + llmCalls.filter((e) => e.isError).length;
+    const errors = toolCalls.filter((e) => e.isError || e.processExitCode).length + llmCalls.filter((e) => e.isError).length;
 
     let totalDurationMs = 0;
     let totalTokens = 0;
@@ -58,7 +58,7 @@ export function runBench(cassetteDirs, options = {}) {
       taintFindings: taint.findingCount ?? 0,
       assertionsPassed: assertions ? assertions.passed : null,
       assertionsTotal: assertions ? assertions.total : null,
-      assertionsOk: assertions ? assertions.ok : verify.ok && !taint.tainted,
+      assertionsOk: assertions ? assertions.ok : verify.ok && taint.status === "pass",
       toolCalls: toolCalls.length,
       llmCalls: llmCalls.length,
       errors,

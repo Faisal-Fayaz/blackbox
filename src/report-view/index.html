@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>@@TITLE@@ · BLACKBOX // FLIGHT RECORDER</title>
+<style>@@CSS@@</style>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <div class="brand">
+      <svg width="29" height="30" viewBox="0 0 30 32" fill="none" aria-hidden="true">
+        <path d="M15 1 29 8.7 15 16.5 1 8.7Z" fill="#72eac3"/>
+        <path d="M1 12 13.6 19V31L1 24Z" fill="#47c99e"/>
+        <path d="M29 12 16.4 19V31L29 24Z" fill="#24896d"/>
+        <path d="m9 8.7 6-3.3 6 3.3-6 3.4Z" fill="#10241e"/>
+      </svg>blackbox
+    </div>
+    <div class="crumb"><span class="slash">/</span><span id="run"></span><span class="tag" id="source"></span></div>
+    <span class="spacer"></span>
+    <span class="verified" id="integrity"></span>
+    <button class="outline" id="details" data-icon="sliders" aria-label="Run details"><span>Run details</span></button>
+    <button class="icon" id="keys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" data-icon="keyboard"></button>
+  </div>
+</header>
+<main class="wrap">
+  <section class="hero">
+    <div class="lead">
+      <div id="category" class="eyebrow"></div>
+      <h1 id="headline"></h1>
+      <p id="context"></p>
+    </div>
+    <div class="actions">
+      <button class="outline" id="compare" data-icon="branch" hidden>Branch comparison</button>
+      <button class="primary" id="suggestion"></button>
+    </div>
+  </section>
+  <div id="notices"></div>
+  <div class="workspace">
+    <section class="timeline" aria-label="Event timeline">
+      <div class="timeline-top">
+        <div class="section-title">
+          <h2>Timeline</h2><span id="count" class="count"></span>
+          <span class="spacer"></span>
+          <button id="expand" class="quiet" aria-label="Expand all events"></button>
+        </div>
+        <div class="filters">
+          <label class="search"><span data-icon="search"></span><input type="search" id="search" placeholder="Search events" aria-label="Search events"><kbd>/</kbd></label>
+          <select id="filter-status" aria-label="Filter events">
+            <option value="all">All events</option>
+            <option value="causal">Causal only</option>
+            <option value="impacted">Impacted only</option>
+            <option value="errors">Errors only</option>
+            <option value="files">File changes</option>
+            <option value="retries">Possible retries</option>
+          </select>
+        </div>
+        <div id="jumps" aria-label="Jump to the next matching event"></div>
+      </div>
+      <nav id="tape" aria-label="Recorded events"></nav>
+      <div id="pages" hidden></div>
+    </section>
+    <section class="inspector" aria-label="Event inspector" tabindex="-1">
+      <div id="event-head"></div>
+      <div id="inspector"></div>
+    </section>
+  </div>
+  <footer>
+    <span id="privacy"></span>
+    <span class="spacer"></span>
+    <span class="key-hint"><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+    <span class="key-hint"><kbd>?</kbd> Shortcuts</span>
+  </footer>
+</main>
+<dialog id="modal" aria-labelledby="modal-title">
+  <div class="section-title"><h2 id="modal-title"></h2><span class="spacer"></span><button id="close" class="icon" aria-label="Close" data-icon="close"></button></div>
+  <div id="body"></div>
+</dialog>
+<div id="live" role="status" aria-live="polite"></div>
+<script>
+const DATA = @@DATA@@;
+@@SCRIPT@@
+</script>
+</body>
+</html>

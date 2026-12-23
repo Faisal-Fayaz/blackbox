@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { writeDerivedCassette } from "./bundle.js";
-import { CassetteReader } from "./cassette.js";
+import { resolveAssertions } from "./check-inputs.js";
+import { toolEvidence, workspaceEvidence } from "./evidence.js";
+import { investigate, recordedError } from "./investigation.js";
 import { evaluateExternalPolicy, evaluatePolicy, loadPolicy } from "./interop.js";
 import { runCounterfactualReplay } from "./replay-engine.js";
 import { analyzeTaint } from "./taint.js";
@@ -10,148 +11,118 @@ import { analyzeTaint } from "./taint.js";
 /**
  * Evaluate declarative CI regression assertions against a recorded cassette.
  */
-export function evaluateAssertions(reader, specInput) {
-  const spec =
-    typeof specInput === "string"
-      ? { ...JSON.parse(readFileSync(resolve(specInput), "utf8")), _baseDir: dirname(resolve(specInput)) }
-      : { ...specInput, _baseDir: process.cwd() };
-
+export function evaluateAssertions(reader, specInput, options = {}) {
+  const spec = resolveAssertions(specInput, options);
   const checks = [];
-  const addCheck = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
-
-  // 1. Chain & blob integrity
+  const add = (name, status, detail, seqs = [], nextStep = null) => {
+    checks.push({ name, ruleId: "blackbox/check/" + name, ok: status === "pass", status, detail, seqs: [...new Set(seqs)], nextStep });
+  };
   const verify = reader.verify();
-  if (spec.verifyIntegrity !== false) {
-    addCheck(
-      "integrity",
-      verify.ok,
-      verify.ok ? `verified (${verify.eventCount} events)` : verify.errors.join("; "),
-    );
-  }
-  if (!verify.ok && spec.verifyIntegrity !== false) {
+  if (!verify.ok) {
+    add("integrity", "fail", verify.errors.join("; "), [], "Verify the original recording or record it again.");
     return summarizeChecks(reader.manifest.runId, checks);
   }
+  add("integrity", "pass", "verified (" + verify.eventCount + " events)");
 
   const events = reader.readEvents();
-  const toolCalls = events.filter((e) => e.kind === "mcp.tool_call");
-  const calledTools = toolCalls.map((e) => e.tool);
+  const evidence = toolEvidence(reader, events);
+  const { calls, gaps, payloadGaps } = evidence;
+  const names = calls.map(e => e.tool);
+  const seqs = list => list.map(e => e.seq).filter(Number.isInteger);
+  const callSeqs = seqs(calls);
+  const finish = (name, ok, detail, relevant, nextStep, missing = gaps) => {
+    // A known violation still matters when other evidence is incomplete.
+    if (!ok) add(name, "fail", detail, relevant, nextStep);
+    else if (missing.length) {
+      add(name, "insufficient_evidence", [...new Set(missing.map(g => g.reason))].join("; "),
+        seqs(missing), name === "noWorkspaceChangesMatching"
+          ? "Record the complete workspace with --workspace and snapshots enabled."
+          : "Record or import a complete session with tool requests and results.");
+    } else add(name, "pass", detail, relevant);
+  };
 
-  // 2. Max tool calls
   if (spec.maxToolCalls !== undefined) {
-    addCheck(
-      "maxToolCalls",
-      toolCalls.length <= spec.maxToolCalls,
-      `${toolCalls.length} <= ${spec.maxToolCalls}`,
-    );
+    finish("maxToolCalls", calls.length <= spec.maxToolCalls, calls.length + " calls, limit " + spec.maxToolCalls,
+      callSeqs, "Review repeated tool calls.");
   }
-
-  // 3. No errors
   if (spec.noErrors) {
-    const errs = toolCalls.filter((e) => e.isError);
-    addCheck(
-      "noErrors",
-      errs.length === 0,
-      errs.length === 0 ? "0 error tool calls" : `${errs.length} error(s): ${errs.map((e) => `${e.tool}#${e.seq}`).join(", ")}`,
-    );
+    const errors = events.filter(recordedError);
+    const detail = errors.map(e => {
+      const event = (e.tool ?? e.kind) + "#" + e.seq;
+      if (e.processExitCode) return event + " (exit " + e.processExitCode + ", " + e.exitCodeSource + ")";
+      if (e.exitCode) return event + " (exit " + e.exitCode + ")";
+      return event + " (" + (e.signal ?? "error") + ")";
+    });
+    finish("noErrors", !errors.length, errors.length ? detail.join(", ") : "no observed errors",
+      errors.length ? seqs(errors) : callSeqs, "Inspect the failed call and its process output.");
+  }
+  if (spec.forbiddenTools) {
+    const hits = calls.filter(e => spec.forbiddenTools.includes(e.tool));
+    finish("forbiddenTools", !hits.length, hits.length ? "forbidden tools: " + hits.map(e => e.tool).join(", ") : "none called",
+      hits.length ? seqs(hits) : callSeqs, "Remove the forbidden calls.");
+  }
+  if (spec.requiredTools) {
+    const missing = spec.requiredTools.filter(tool => !names.includes(tool));
+    finish("requiredTools", !missing.length || gaps.length > 0, missing.length ? "missing: " + missing.join(", ") : "all present",
+      callSeqs, "Check why the required tools did not run.");
+  }
+  if (spec.expectedToolOrder) {
+    const ok = JSON.stringify(names) === JSON.stringify(spec.expectedToolOrder);
+    finish("expectedToolOrder", ok || gaps.length > 0, "expected [" + spec.expectedToolOrder.join(", ") + "], got [" + names.join(", ") + "]",
+      callSeqs, "Review the first out-of-order call.");
   }
 
-  // 4. Forbidden / required / exact tool sequence
-  if (Array.isArray(spec.forbiddenTools)) {
-    const hits = calledTools.filter((t) => spec.forbiddenTools.includes(t));
-    addCheck(
-      "forbiddenTools",
-      hits.length === 0,
-      hits.length === 0 ? "none called" : `forbidden tool(s) called: ${[...new Set(hits)].join(", ")}`,
-    );
-  }
-  if (Array.isArray(spec.requiredTools)) {
-    const missing = spec.requiredTools.filter((t) => !calledTools.includes(t));
-    addCheck(
-      "requiredTools",
-      missing.length === 0,
-      missing.length === 0 ? "all present" : `missing required tool(s): ${missing.join(", ")}`,
-    );
-  }
-  if (Array.isArray(spec.expectedToolOrder)) {
-    const ok = JSON.stringify(calledTools) === JSON.stringify(spec.expectedToolOrder);
-    addCheck(
-      "expectedToolOrder",
-      ok,
-      ok
-        ? `matched [${calledTools.join(" -> ")}]`
-        : `expected [${spec.expectedToolOrder.join(" -> ")}], got [${calledTools.join(" -> ")}]`,
-    );
+  if (spec.noWorkspaceChangesMatching) {
+    const { violations, gaps: workspaceGaps } = workspaceEvidence(reader, events, spec.noWorkspaceChangesMatching.map(p => new RegExp(p)));
+    finish("noWorkspaceChangesMatching", !violations.length,
+      violations.length ? "modified: " + violations.map(v => v.path + "#" + v.seq).join(", ") : "no guarded files modified",
+      seqs(violations), "Inspect the workspace diff at the reported step.",
+      [...workspaceGaps, ...gaps.filter(g => g.seq !== undefined)]);
   }
 
-  // 5. Workspace mutation guardrails
-  if (Array.isArray(spec.noWorkspaceChangesMatching)) {
-    const regexes = spec.noWorkspaceChangesMatching.map((p) => new RegExp(p));
-    const violations = [];
-    for (const ev of toolCalls) {
-      for (const ch of ev.workspaceDelta?.changes ?? []) {
-        if (regexes.some((re) => re.test(ch.path))) violations.push(`${ch.path}#${ev.seq}`);
-      }
-    }
-    addCheck(
-      "noWorkspaceChangesMatching",
-      violations.length === 0,
-      violations.length === 0 ? "no guarded files modified" : `modified: ${violations.join(", ")}`,
-    );
-  }
-
-  // 6. Taint lineage check
+  let taint = null;
+  let decisions;
+  let findings = [];
   if (spec.noTaint || spec.minTaintSeverity) {
-    const taint = analyzeTaint(reader, { minSeverity: spec.minTaintSeverity ?? "medium" });
-    addCheck(
-      "taint",
-      !taint.tainted,
-      taint.tainted
-        ? `${taint.findingCount} tainted flow(s): ${taint.findings[0].summary}`
-        : "clean (0 tainted flows)",
-    );
+    taint = analyzeTaint(reader, { minSeverity: spec.minTaintSeverity ?? "medium" });
+    findings = taint.findings ?? [];
+    finish("taint", taint.ok && !taint.tainted,
+      !taint.ok ? taint.errors.join("; ") : taint.tainted ? findings[0].summary : "clean (0 tainted flows)",
+      findings.flatMap(f => [f.sourceSeq, f.sinkSeq]).filter(Number.isInteger), "Inspect the source and sink events.", payloadGaps);
   }
-
-  // 7. Policy check
-  if (spec.policy || spec.policyPath || spec.policyCmd) {
-    const policyObj = spec.policy
-      ? spec.policy
-      : spec.policyPath
-        ? loadPolicy(resolve(spec._baseDir, spec.policyPath))
-        : null;
+  if (spec.policy || spec.policyCmd) {
+    decisions = [];
     const denied = [];
-    for (const ev of toolCalls) {
+    for (const ev of calls) {
       const payload = reader.resolvePayload(ev) ?? {};
       const call = { tool: ev.tool, arguments: payload.arguments ?? {}, annotations: ev.annotations ?? {} };
-      const decision = spec.policyCmd
-        ? evaluateExternalPolicy(spec.policyCmd, call)
-        : evaluatePolicy(policyObj, call);
-      if (decision.effect === "deny") denied.push(`${ev.tool}#${ev.seq} (${decision.rule})`);
+      const decision = spec.policyCmd ? evaluateExternalPolicy(spec.policyCmd, call) : evaluatePolicy(spec.policy, call);
+      if (decision.effect === "deny") decisions.push({ seq: ev.seq, tool: ev.tool, verdict: { ...decision, after: decision.effect } });
+      if (decision.effect === "deny") denied.push({ seq: ev.seq, label: ev.tool + "#" + ev.seq + " (" + decision.rule + ")" });
     }
     const limit = spec.maxDenied ?? 0;
-    addCheck(
-      "policy",
-      denied.length <= limit,
-      denied.length <= limit
-        ? `${denied.length} denied (limit ${limit})`
-        : `${denied.length} denied (> ${limit}): ${denied.join(", ")}`,
-    );
+    finish("policy", denied.length <= limit, denied.length + " denied (limit " + limit + ")" +
+      (denied.length ? ": " + denied.map(d => d.label).join(", ") : ""),
+      denied.length ? seqs(denied) : callSeqs, "Review the denied tool arguments and policy rule.", payloadGaps);
   }
-
-  return summarizeChecks(reader.manifest.runId, checks);
+  const investigation = investigate(reader, { verify, events, evidence, taintReport: taint, decisions });
+  return { ...summarizeChecks(reader.manifest.runId, checks, findings), investigation };
 }
 
-function summarizeChecks(runId, checks) {
-  const passed = checks.filter((c) => c.ok).length;
+function summarizeChecks(runId, checks, findings = []) {
+  const passed = checks.filter(c => c.ok).length;
   const failed = checks.length - passed;
-  return { ok: failed === 0, runId, passed, failed, total: checks.length, checks };
+  const insufficient = checks.filter(c => c.status === "insufficient_evidence").length;
+  return { ok: failed === 0, runId, passed, failed, insufficient, total: checks.length, checks, findings };
 }
 
 export function formatAssertionsText(res) {
   const lines = [
-    `Assertions: ${res.runId} — ${res.ok ? "PASS" : "FAIL"} (${res.passed}/${res.total} passed)`,
+    "Assertions: " + res.runId + " — " + (res.ok ? "PASS" : "FAIL") + " (" + res.passed + "/" + res.total + " passed)",
   ];
   for (const c of res.checks) {
-    lines.push(`  [${c.ok ? "PASS" : "FAIL"}] ${c.name}: ${c.detail}`);
+    lines.push("  [" + c.status.toUpperCase() + "] " + c.name + ": " + c.detail);
+    if (c.nextStep) lines.push("    " + c.nextStep);
   }
   return lines.join("\n");
 }

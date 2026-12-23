@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
+import { alignEvents, comparisonStream } from "./alignment.js";
 import { canonicalJson, diffJson } from "./canonical.js";
 import { diffToolSurfaces, evaluateExternalPolicy, evaluatePolicy, loadPolicy } from "./interop.js";
 import { diffWorkspaceSnapshots } from "./workspace.js";
@@ -20,26 +21,20 @@ export function loadRecipe(recipeOrPath) {
     raw = recipeOrPath;
   }
 
-  if (Array.isArray(raw)) {
-    return { name: "inline-interventions", description: null, interventions: raw, baseDir };
+  const interventions = Array.isArray(raw) ? raw : raw?.interventions ?? [raw];
+  const types = ["swap_policy", "replace_tool_result", "stub_fault", "inject_tool_drift", "swap_llm_response"];
+  if (!Array.isArray(interventions) || !interventions.length || interventions.some(item => !types.includes(item?.type))) {
+    throw new Error("Expected a nonempty recipe with supported intervention types.");
   }
-  if (Array.isArray(raw?.interventions)) {
-    return {
-      name: raw.name ?? "unnamed-recipe",
-      description: raw.description ?? null,
-      interventions: raw.interventions,
-      baseDir,
-    };
+  if (typeof recipeOrPath === "string" && interventions.some(item => Object.hasOwn(item, "policyCmd"))) {
+    throw new Error("Commands in recipe files are disabled. Use a trusted --policy-cmd explicitly.");
   }
-  if (raw && typeof raw === "object" && raw.type) {
-    return {
-      name: raw.name ?? raw.type,
-      description: raw.description ?? null,
-      interventions: [raw],
-      baseDir,
-    };
-  }
-  throw new Error("Invalid intervention recipe: expected { type, ... } or { interventions: [...] }.");
+  return {
+    name: raw.name ?? raw.type ?? (Array.isArray(raw) ? "inline-interventions" : "unnamed-recipe"),
+    description: raw.description ?? null,
+    interventions,
+    baseDir,
+  };
 }
 
 /**
@@ -111,7 +106,7 @@ export function runCounterfactualReplay(reader, recipeInput, options = {}) {
         };
         const res = iv.policyCmd
           ? evaluateExternalPolicy(iv.policyCmd, call, {
-              cwd: iv.cwd ?? reader.manifest.cwd ?? process.cwd(),
+              cwd: iv.cwd ?? process.cwd(),
               timeoutMs: iv.timeoutMs,
             })
           : evaluatePolicy(iv.policyObj, call);
@@ -317,8 +312,11 @@ export function runCounterfactualReplay(reader, recipeInput, options = {}) {
 function prepareIntervention(item, index, baseDir) {
   const out = { ...item, index };
   if (item.type === "swap_policy") {
+    if ([item.policyCmd, item.policy, item.policyPath].filter(Boolean).length > 1) {
+      throw new Error("Conflicting policy sources in intervention " + index);
+    }
     if (item.policyCmd) out.policyCmd = String(item.policyCmd);
-    else if (item.policy) out.policyObj = item.policy;
+    else if (item.policy) out.policyObj = loadPolicy(item.policy);
     else if (item.policyPath) out.policyObj = loadPolicy(resolve(baseDir, item.policyPath));
     else throw new Error(`Intervention ${index} (swap_policy) requires policy, policyPath, or policyCmd.`);
   } else if (item.type === "inject_tool_drift") {
@@ -373,30 +371,30 @@ export function diffCassettes(readerA, readerB, options = {}) {
     };
   }
 
-  const CAUSAL = new Set(["mcp.tools_list", "mcp.tool_call", "llm.call", "hook.event"]);
-  const streamA = readerA.readEvents().filter((e) => CAUSAL.has(e.kind));
-  const streamB = readerB.readEvents().filter((e) => CAUSAL.has(e.kind));
-
-  const maxLen = Math.max(streamA.length, streamB.length);
+  const alignment = options.alignment ?? "auto";
+  if (!["auto", "position"].includes(alignment)) throw new Error("Use --align auto or --align position.");
+  const positional = alignment === "position";
+  const streamA = comparisonStream(readerA, positional);
+  const streamB = comparisonStream(readerB, positional);
+  const pairs = alignEvents(readerA, readerB, streamA, streamB, positional);
   const steps = [];
   let firstDivergence = null;
   let equalCount = 0;
   let diffCount = 0;
 
-  for (let i = 0; i < maxLen; i++) {
-    const a = streamA[i] ?? null;
-    const b = streamB[i] ?? null;
+  for (const [i, { a, b, match, ambiguous }] of pairs.entries()) {
+    const pairing = { index: i, match, ambiguous: Boolean(ambiguous) };
 
     if (a && !b) {
       diffCount++;
-      const step = { index: i, status: "removed", seqA: a.seq, kindA: a.kind, toolA: a.tool ?? null };
+      const step = { ...pairing, status: "removed", seqA: a.seq, kindA: a.kind, toolA: a.tool ?? null };
       if (!firstDivergence) firstDivergence = step;
       steps.push(step);
       continue;
     }
     if (!a && b) {
       diffCount++;
-      const step = { index: i, status: "added", seqB: b.seq, kindB: b.kind, toolB: b.tool ?? null };
+      const step = { ...pairing, status: "added", seqB: b.seq, kindB: b.kind, toolB: b.tool ?? null };
       if (!firstDivergence) firstDivergence = step;
       steps.push(step);
       continue;
@@ -426,15 +424,20 @@ export function diffCassettes(readerA, readerB, options = {}) {
         diffs.push({ path: "$.model", kind: "changed", before: a.model, after: b.model });
       }
       diffs.push(...diffJson(payA, payB, "$", 20));
+      if (!positional) {
+        for (const key of ["processExitCode", "incomplete", "policyEffect", "policyRule", "fileChanges"]) {
+          diffs.push(...diffJson(a[key], b[key], "$." + key, 20));
+        }
+      }
     }
 
     if (diffs.length === 0) {
       equalCount++;
-      steps.push({ index: i, status: "identical", seqA: a.seq, seqB: b.seq, kind: a.kind, tool: a.tool ?? null });
+      steps.push({ ...pairing, status: "identical", seqA: a.seq, seqB: b.seq, kind: a.kind, tool: a.tool ?? null });
     } else {
       diffCount++;
       const step = {
-        index: i,
+        ...pairing,
         status: "changed",
         seqA: a.seq,
         seqB: b.seq,
@@ -463,7 +466,9 @@ export function diffCassettes(readerA, readerB, options = {}) {
       causalEvents: streamB.length,
     },
     identical: diffCount === 0,
-    summary: { equal: equalCount, different: diffCount, total: maxLen },
+    alignment,
+    summary: { equal: equalCount, different: diffCount, total: steps.length,
+      ambiguous: steps.filter(step => step.ambiguous).length },
     firstDivergence,
     steps,
   };

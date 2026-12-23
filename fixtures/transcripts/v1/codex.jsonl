@@ -1,0 +1,14 @@
+{"type":"session_meta","timestamp":"2026-01-03T09:00:00Z","payload":{"id":"cx-example","cwd":"/examples/retry","cli_version":"sample"}}
+{"type":"turn_context","payload":{"turn_id":"turn-a","model":"sample-model"}}
+{"type":"response_item","timestamp":"2026-01-03T09:01:00Z","payload":{"type":"message","id":"prompt-1","role":"user","content":[{"type":"input_text","text":"Fix retries for dev@example.org. Bearer synthetic0123456789"}]}}
+{"type":"response_item","payload":{"type":"function_call","id":"call-a","call_id":"a","name":"exec_command","arguments":"{\"cmd\":\"npm test\"}"}}
+{"type":"response_item","payload":{"type":"function_call","call_id":"b","name":"read_file","arguments":"{\"path\":\"retry.js\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"b","output":"demo retry implementation"}}
+{"type":"event_msg","payload":{"type":"exec_command_end","call_id":"a","status":"failed","exit_code":2}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"Process exited with code 0\nOutput:\nfailed"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":"change retry.js"}}
+{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Stopped."}]}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"orphan","output":"unknown"}}
+{"type":"future_record","content":"unrecognized"}
+{"type":"broken"

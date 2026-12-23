@@ -12,7 +12,7 @@ export const BUNDLE_FORMAT = "blackbox-bundle-v1";
  * Pack a verified cassette into a single gzip-compressed portable bundle
  * (`.bbx.gz`). When `scrubBodies: true`, produces a freshly hash-chained
  * structural cassette with private file/payload bodies replaced by SHA-256
- * tombstones so teams can attach repros to issues safely.
+ * tombstones. Tool names, relative paths and other metadata can remain.
  */
 export function packCassette(cassetteDir, outPath, options = {}) {
   const { scrubBodies = false, allowTampered = false } = options;
@@ -41,6 +41,10 @@ export function packCassette(cassetteDir, outPath, options = {}) {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       const { hash: _h, prevHash: _p, payload, payloadRef, workspaceDelta, ...rest } = ev;
+      // A structural bundle omits the snapshot blobs and local launch context.
+      for (const key of ["snapshotRef", "payloadSize", "root", "workspace", "sourcePath", "command", "args", "cwd", "sandboxDir"]) {
+        delete rest[key];
+      }
       const scrubbedPayload =
         payload !== undefined || payloadRef
           ? scrubPayloadStructure(reader.resolvePayload(ev))
@@ -83,7 +87,11 @@ export function packCassette(cassetteDir, outPath, options = {}) {
       eventCount: events.length,
       blobs: Object.keys(blobs).length,
       rootHash: prevHash,
-      metadata: { ...(manifest.metadata ?? {}), scrubbedBodies: true, originalRootHash: verify.rootHash },
+      cwd: null,
+      command: null,
+      label: null,
+      source: null,
+      metadata: { scrubbedBodies: true, originalRootHash: verify.rootHash },
     };
   } else {
     const refs = new Set();

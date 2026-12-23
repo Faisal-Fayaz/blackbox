@@ -1,0 +1,84 @@
+// Run the quickstart against an actual tarball with a fresh home, cache and project.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+
+const dir = mkdtempSync(join(tmpdir(), "blackbox-package-"));
+const project = join(dir, "empty");
+const npm = process.env.npm_execpath;
+const bin = join(project, "node_modules", ".bin", "blackbox");
+const spec = resolve("fixtures/demo-assertions.json");
+const env = {
+  HOME: dir, TMPDIR: dir, npm_config_cache: join(dir, "cache"), npm_config_offline: "true",
+  PATH: [dir, dirname(process.execPath), process.env.PATH].join(delimiter),
+};
+
+function execute(expected, ...args) {
+  const child = spawnSync(process.execPath, args, { cwd: project, env, encoding: "utf8", timeout: 30000 });
+  if (child.error) throw child.error;
+  assert.equal(child.status, expected, args.join(" ") + "\n" + child.stdout + child.stderr);
+  return child.stdout;
+}
+
+const reports = new Set();
+function checkDemo(output) {
+  assert.match(output, /#8.*write_file.*strict.*permissive/);
+  const command = output.split("\n").find(line => line.startsWith("  node "));
+  assert.ok(command, "demo must print a command that also works after npx exits");
+  const check = spawnSync("sh", ["-c", command], { cwd: project, env, encoding: "utf8" });
+  assert.equal(check.status, 5, check.stderr);
+  assert.match(check.stdout, /write_file#8 .*deny-config-write/);
+  const report = output.match(/^Report\s+(.+\.html)$/m)[1];
+  assert.ok(!reports.has(report));
+  reports.add(report);
+  assert.match(readFileSync(report, "utf8"), /Synthetic demo/);
+  assert.ok(!existsSync(join(project, ".blackbox")));
+  return dirname(report);
+}
+
+try {
+  assert.ok(npm, "Use npm run test:package");
+  mkdirSync(project);
+  const npx = join(dirname(npm), "npx-cli.js");
+  const archive = execute(0, npm, "pack", resolve("."), "--silent", "--ignore-scripts",
+    "--pack-destination", dir).trim();
+  assert.equal(basename(archive), archive);
+  const tarball = join(dir, archive);
+  // Exercise --launch without opening a real browser, even on developer machines.
+  const launcher = process.platform === "darwin" ? "open" : "xdg-open";
+  writeFileSync(join(dir, launcher), '#!/bin/sh\nprintf "%s" "$1" > "$HOME/launched"\n', { mode: 0o700 });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const output = execute(0, npx, "--yes", "--package=" + tarball, "--", "blackbox", "demo", "--launch");
+    const root = checkDemo(output);
+    assert.equal(readFileSync(join(dir, "launched"), "utf8"), join(root, "report.html"));
+    assert.deepEqual(readdirSync(project), []);
+  }
+  writeFileSync(join(project, "package.json"), '{"private":true}\n');
+  execute(0, npm, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", tarball);
+  const sample = checkDemo(execute(0, bin, "demo"));
+  const run = join(sample, "cassette");
+  const policy = join(sample, "policy.json");
+  execute(0, bin, "check", run, "--spec", spec);
+  const denied = execute(5, bin, "check", run, "--policy", policy, "--spec", spec);
+  assert.match(denied, /write_file#8 .*deny-config-write/);
+  const sarif = JSON.parse(execute(5, bin, "check", run, "--spec", spec, "--policy", policy, "--format", "sarif"));
+  assert.deepEqual(sarif.runs[0].results.map(r => r.ruleId), ["blackbox/check/policy"]);
+  execute(1, bin, "check", run, "--spec", spec, "--policy", "missing.json");
+  execute(0, bin, "pack", run, "--scrub-bodies", "--out", "structural.bbx.gz");
+  execute(0, bin, "unpack", "structural.bbx.gz", "--out", "structural");
+  execute(0, bin, "verify", "structural");
+  execute(5, bin, "check", "structural");
+  for (const agent of ["codex", "claude-code"]) {
+    const path = join(dir, agent === "codex" ? ".codex/sessions" : ".claude/projects/example");
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "sample.jsonl"), readFileSync("fixtures/transcripts/v1/" + agent + ".jsonl"));
+    const html = execute(0, bin, "open", "--latest", agent, "--redact-pii").trim();
+    assert.match(readFileSync(html, "utf8"), /No workspace snapshots/);
+    execute(0, bin, "verify", dirname(html));
+  }
+  console.log(archive + " passed two offline npx runs, installation, CLI, SARIF, bundle and transcript checks.");
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

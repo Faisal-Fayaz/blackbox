@@ -111,10 +111,26 @@ export function diffToolSurfaces(beforeTools = [], afterTools = []) {
  * }
  */
 export function loadPolicy(policyOrPath) {
-  if (typeof policyOrPath === "string") {
-    return JSON.parse(readFileSync(resolve(policyOrPath), "utf8"));
+  const policy = typeof policyOrPath === "string"
+    ? JSON.parse(readFileSync(resolve(policyOrPath), "utf8"))
+    : policyOrPath;
+  const effects = ["allow", "ask", "deny"];
+  const object = (v) => v && typeof v === "object" && !Array.isArray(v);
+  if (!object(policy) || !Array.isArray(policy.rules) ||
+      (policy.defaultEffect !== undefined && !effects.includes(policy.defaultEffect))) {
+    throw new Error("Invalid policy. Expected a rules array and a valid defaultEffect.");
   }
-  return policyOrPath;
+  for (const key of ["policyCmd", "policyPath", "policy", "interventions", "noErrors", "noTaint", "requiredTools", "forbiddenTools", "maxToolCalls", "expectedToolOrder", "noWorkspaceChangesMatching"]) {
+    if (Object.hasOwn(policy, key)) throw new Error("Unexpected policy field " + key + ". Keep policies and assertions in separate files.");
+  }
+  for (const [i, rule] of policy.rules.entries()) {
+    if (!object(rule) || !effects.includes(rule.effect) ||
+        (rule.argMatch !== undefined && !object(rule.argMatch)) ||
+        (rule.annotationMatch !== undefined && !object(rule.annotationMatch))) {
+      throw new Error("Invalid policy rule at index " + i + ". Check effect and match fields.");
+    }
+  }
+  return policy;
 }
 
 export function evaluatePolicy(policy, call) {

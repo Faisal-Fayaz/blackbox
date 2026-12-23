@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { CassetteReader, CassetteWriter } from "../src/cassette.js";
+
+const bin = resolve("bin/blackbox.js");
+test("demo is repeatable offline, isolated from the project, and opens at the observed write", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "bbx demo "));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cwd = join(home, "project");
+  const old = join(cwd, ".blackbox", "demo");
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, "keep"), "my demo");
+  const real = new CassetteWriter(join(cwd, ".blackbox", "runs", "real"));
+  real.finalize();
+  const env = { HOME: home, TMPDIR: home, PATH: "", DEMO_POISONED: "1" };
+  const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", cwd, env, timeout: 15000 });
+  assert.match(cli("--help").stdout, /blackbox demo .*[\s\S]*blackbox import /);
+  assert.match(cli("completions", "bash").stdout, /\bdemo\b/);
+  const dirs = new Set();
+  for (const args of [[], ["--launch"]]) {
+    const result = cli("demo", ...args);
+    assert.equal(result.status, 0, result.stderr);
+    if (args.length) assert.match(result.stderr, /open.*manually/i);
+    assert.match(result.stdout, /#8.*write_file.*config\/auth.json.*strict.*permissive/);
+    assert.match(result.stdout, /deny-config-write/);
+    assert.match(result.stdout, /blackbox check /);
+    const report = result.stdout.match(/^Report\s+(.+\.html)$/m)[1];
+    const root = dirname(report);
+    dirs.add(root);
+    const html = readFileSync(report, "utf8");
+    assert.match(html, /Synthetic demo/);
+    assert.ok(!html.includes(home), "no local paths in the sample report");
+    const data = JSON.parse(html.match(/const DATA = (.+);/)[1]);
+    assert.equal(data.replaySummary.firstDivergence.seq, 8);
+    assert.equal(data.events[8].workspaceDiffs[0].path, "config/auth.json");
+    const run = join(root, "cassette");
+    assert.ok(new CassetteReader(run).verify().ok);
+    assert.equal(cli("check", run, "--policy", join(root, "policy.json")).status, 5);
+    assert.ok(!existsSync(join(root, ".blackbox")));
+  }
+  assert.equal(dirs.size, 2);
+  for (const dir of dirs) assert.ok(existsSync(join(dir, "report.html")));
+  assert.equal(readFileSync(join(old, "keep"), "utf8"), "my demo");
+  assert.deepEqual(readdirSync(cwd), [".blackbox"]);
+  assert.match(cli("show").stdout, /Cassette: real/);
+  assert.equal(cli("demo", "--out", old).status, 1);
+  assert.equal(cli("demo", "--launch=false").status, 1);
+});

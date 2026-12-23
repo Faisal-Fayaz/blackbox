@@ -20,7 +20,52 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Run test suite
         run: npm test
+      - name: Check the packed npm install
+        run: npm run test:package
       - name: Run end-to-end demo
         run: npm run demo
       - name: Run frozen scorecard benchmark
         run: node bin/blackbox.js scorecard --format markdown
+
+  action:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Record local fixture
+        run: npm run demo:fixtures
+      - name: Check passing assertions
+        uses: ./
+        with:
+          cassette: .blackbox/demo/cassette
+          assertions: fixtures/demo-assertions.json
+      - name: Require the policy to reject the same run
+        id: denied
+        uses: ./
+        continue-on-error: true
+        with:
+          cassette: .blackbox/demo/cassette
+          policy: fixtures/demo-policy.json
+          assertions: fixtures/demo-assertions.json
+          sarif-out: decision.sarif
+          md-out: report.md
+      - name: Confirm the intended failure and reports
+        env:
+          OUTCOME: ${{ steps.denied.outcome }}
+          SARIF: ${{ steps.denied.outputs.sarif-file }}
+          MARKDOWN: ${{ steps.denied.outputs.md-file }}
+        run: |
+          test "$OUTCOME" = failure
+          test -s "$MARKDOWN"
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          import assert from "node:assert/strict";
+          const { results } = JSON.parse(readFileSync(process.env.SARIF, "utf8")).runs[0];
+          assert.equal(results.length, 1);
+          assert.equal(results[0].ruleId, "blackbox/check/policy");
+          assert.match(results[0].message.text, /write_file#8 .*deny-config-write/);
+          NODE

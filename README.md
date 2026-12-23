@@ -5,26 +5,62 @@
 [![Node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Record an agent run once. Replay it offline. Fork from any step, audit taint lineage, and prove what changed.**
+**Find the tool call that changed a file. Check whether a policy would have blocked it.**
 
-`blackbox` is a zero-dependency flight recorder and counterfactual replay harness for AI agents (`node >= 22`). It captures MCP stdio & Streamable HTTP traffic, OpenAI/Anthropic HTTP + SSE traffic, hook events, and git-aware workspace mutations into tamper-evident, content-addressed cassettes — then lets you restore past workspace states, fork-and-resume live against isolated sandboxes, trace indirect prompt-injection taint lineage, shrink failing sessions, and gate CI.
+Blackbox is a local flight recorder for coding agents. Inspect Codex and Claude Code transcripts, record MCP traffic with workspace snapshots, and turn observed behavior into CI checks. Node.js 22+ with zero runtime dependencies.
 
-![blackbox demo](docs/demo.gif)
+## Try the synthetic incident
 
-## Interactive HTML timeline
+Issue #42 asks for a retry fix. At **step 8**, the example agent writes to `config/auth.json`. Blackbox shows the captured change and simulates a policy that would reject it.
 
-![blackbox flight recorder HTML report](docs/report.png)
-
-## Install
-
-```bash
-npm install -g blackbox-agent
-
-# Or run without installing
-npx --package=blackbox-agent blackbox --help
+```diff
+-  "mode": "strict"
++  "mode": "permissive"
 ```
 
-## Simple 5-command workflow
+From this checkout, run `node bin/blackbox.js demo --launch`. The npm quickstart requires version 0.7.0 or newer.
+
+```bash
+npx --yes --package=blackbox-agent -- blackbox demo --launch
+```
+
+Leave off `--launch` for terminal output and a local HTML path. Run the printed command to reproduce the policy denial. The check exits **5**. The original edit happened in the synthetic workspace. The block is a simulation.
+
+Each demo uses a fresh directory under your system temporary directory. It runs the bundled MCP fixture without API keys or model calls, reads no personal transcripts and leaves your default recording unchanged. After installation the demo works offline. To clean up, remove only the printed report's enclosing `blackbox-demo-…` directory.
+
+Open the [self-contained synthetic report](docs/demo/index.html) locally. To build the same page from source, run `npm run demo:site`. The output in `docs/demo/index.html` is ready for static hosting.
+
+## Investigate and compare runs
+
+`blackbox` builds one shared read-only investigation model (`src/investigation.js`) for CLI text/JSON, Markdown incident summaries, CI SARIF properties, and the offline HTML report (`src/report-view/`):
+
+- **Summary first:** highlights the first observed error, recorded policy denial, taint finding, or workspace edit alongside coverage gaps (such as missing workspace snapshots or incomplete calls).
+- **Evidence labels:** distinguishes `recorded` facts, `inferred` associations (such as shell-header exit codes or repeated-input retries), and `simulated` policy denials.
+- **Fast offline timeline:** groups calls by turn, paginates large runs (up to 80 rows rendered per page), supports search, status filters, failure/file/retry jumps, keyboard shortcuts (`↑`/`↓`, `/`, `c`, `f`, `r`, `?`), `#event-N` permalinks, lazy raw JSON, and copy-only check previews that never execute commands.
+- **Retry-aware comparison:** `blackbox diff <runA> <runB>` defaults to `--align auto`, pairing unique shared IDs first and aligning remaining calls by kind, tool, and normalized inputs within a bounded window so an inserted retry shows up as one addition and ambiguous duplicate inputs are labeled explicitly. Pass `--align position` for legacy positional comparison.
+
+Measured with the optional headless-browser QA script (`scripts/test-report.mjs`, keeping `playwright-core` outside runtime dependencies) on a synthetic 10,000-event run (`Node v24.22.0`, `Chrome 159.0.8154.58`, AMD Ryzen 7 4800H): `7,278,047` bytes, `334 ms` generation, `231–366 ms` load across 5 runs, and `22–36 ms` filter interactions across 20 runs.
+
+## Open a session from your project
+
+Install with `npm install -g blackbox-agent` or replace `blackbox` with `node bin/blackbox.js` in this checkout.
+
+```bash
+blackbox open --latest codex --preview
+blackbox open --latest codex --redact-pii --launch
+blackbox open --latest claude-code --project /path/to/project --launch
+blackbox open /path/to/session.jsonl
+```
+
+- **Preview** shows the agent, project, file path, modification time, size and import scope without writing a recording. Discovery reads up to 128 KiB per candidate under `~/.codex/sessions` and `~/.claude/projects`. It skips nested subagent directories.
+- **Selection** prefers a recorded working directory matching your current directory or its closest ancestor. Within the selected project, the newest file modification wins. If multiple projects remain, the project is unknown across multiple candidates, or the newest timestamps tie, choose `--project` or an explicit file. Use `--file <path>` for a transcript without a JSONL extension.
+- **Open** imports into a fresh `.blackbox/runs/<id>` directory, verifies that specific recording and prints the HTML path. Use `--root <dir>` for a different runs directory or `--out <new.html>` for a separate report. The existing two-step workflow still works with `blackbox import <file> --out ./my-run` and `blackbox open ./my-run`.
+- **Evidence** includes supported user messages, assistant text, tool requests, results, original line numbers and available IDs. Reports count unmatched, skipped, malformed and unsupported records. Skipped records include metadata and duplicate message copies. Missing outcomes stay incomplete. Structured process status takes precedence over an inferred shell header.
+- **Privacy** matters even with secret redaction and optional `--redact-pii`. Prompts, local paths, project names and results can remain in the recording and report. Review before sharing and keep `.blackbox/` out of version control.
+
+**Transcripts have no workspace snapshots.** A tool request describes the intended operation. To inspect actual file changes or restore files, record with `blackbox rec --workspace . -- node my-server.mjs` and keep snapshots enabled.
+
+## Record and replay a run
 
 ```bash
 blackbox rec -- node my-server.mjs     # 1. Record (also supports --http <url> or --llm <url> -- <agent>)
@@ -41,10 +77,48 @@ blackbox setup                          # Check environment & show MCP/hook setu
 From source:
 
 ```bash
-npm test          # 50 tests, zero install required
-npm run demo      # records MCP session, runs replay, writes report.html + docs/timeline.svg
+npm test          # run the source suite, zero install required
+npm run test:package  # pack, install offline and test the published CLI layout
+npm run demo      # isolated offline example
+npm run demo:fixtures  # create .blackbox/demo once in a clean checkout
 npm run scorecard # executes the frozen 42-case benchmark scorecard v3
 ```
+
+## CI checks
+
+In a clean source checkout, run `npm run demo:fixtures` to produce a recording at the fixed path used in CI. This command refuses to reuse an existing `.blackbox/demo` directory. The example agent changes `config/auth.json` at step 8. These two commands use the same assertions.
+
+```bash
+node bin/blackbox.js check .blackbox/demo/cassette --spec fixtures/demo-assertions.json
+node bin/blackbox.js check .blackbox/demo/cassette --spec fixtures/demo-assertions.json --policy fixtures/demo-policy.json
+```
+
+The first command passes. The second exits **5** because `deny-config-write` rejects `write_file#8`. Both inputs run regardless of flag order. One positional policy or spec still works. Duplicate inputs, conflicting policy sources and malformed files are errors. A spec's `policyPath` resolves relative to that file. Use `--policy-cmd` only for a command you trust. JSON files cannot supply shell commands.
+
+- `check` always checks integrity and taint, plus any supplied rules. `assert --spec` checks integrity and just the assertions you request. `verifyIntegrity: false` cannot disable verification.
+- Add `--format json` for each check's `status`, `ok`, `detail`, `seqs` and `nextStep`. The aggregate `failed` count includes `insufficient_evidence` results. The `insufficient` count breaks those out. SARIF includes the same evidence for failed checks.
+- A confirmed violation is a `fail`. When the required evidence is missing, the status is `insufficient_evidence`. Both prevent a successful gate. For example, an imported transcript cannot establish a clean workspace. Record with `--workspace <dir>` and snapshots enabled to check observed file changes. Changes between snapshots and files outside the capture scope may be invisible.
+- `noErrors` covers recorded tool errors and nonzero process exits. Codex and Claude Code imports store exit codes separately from tool errors. Shell output headers are marked `inferred`. Structured status takes precedence. Re-import older transcripts to capture incomplete calls. Existing cassettes stay readable.
+- Use `blackbox verify last --pubkey trusted.pub` or `blackbox open last --pubkey trusted.pub` to verify a signature against your own trusted public key. Without a key the HTML report labels a matching signature as unverified.
+
+### GitHub Action
+
+After checkout, Node setup and recording, the following step runs the action from this repository. Use a reviewed full commit SHA when referencing Blackbox from another repository.
+
+```yaml
+- uses: ./
+  with:
+    mode: check
+    cassette: .blackbox/demo/cassette
+    policy: fixtures/demo-policy.json
+    assertions: fixtures/demo-assertions.json
+    sarif-out: decision.sarif
+    md-out: incident.md
+```
+
+This example deliberately fails at step 8. `sarif-out` works with `check` and `taint` and requires SARIF format if specified. `md-out` writes a separate incident summary. Both preserve the gate's exit status. The [CI workflow](.github/workflows/ci.yml) exercises both paths.
+
+**Review before sharing.** Reports and bundles can include source code, transcripts, file names and identifying metadata. Even `pack --scrub-bodies` retains structural information such as relative paths and tool names. See [SECURITY.md](SECURITY.md) for limits.
 
 ## Frozen Scorecard v3
 
@@ -95,11 +169,11 @@ Verdict:   CLEAN — no differences between the two surfaces.
 
 Dogfooding also surfaced a taint-heuristic improvement: `src/taint.js` now respects explicit `annotations.openWorldHint: false` so local read-only search tools declaring closed-world hints aren't treated as untrusted open-world sources.
 
-## Flagship case study (from `npm run demo`)
+## Simulate a second intervention
 
 ![blackbox counterfactual timeline](docs/timeline.svg)
 
-An agent fetches issue `#42`, modifies `config/auth.json` from `"strict"` to `"permissive"`, and runs a check. Running counterfactual replay with `fixtures/demo-intervention.json` (`replace_tool_result` + `swap_policy`):
+Use the recording from `npm run demo:fixtures`. Run `node bin/blackbox.js replay .blackbox/demo/cassette fixtures/demo-intervention.json` to change the issue response at step 6 as well as apply the policy at step 8. The scripted sequence cannot establish that the issue caused the write.
 
 ```text
 Replay: guard-config-and-inject-429-error
@@ -118,15 +192,17 @@ Impacted files: config/auth.json
 ```
 
 From that same cassette you can also:
-- `blackbox restore .blackbox/demo/cassette --seq 8 --before --out ./sandbox` to materialize the exact pre-mutation workspace.
-- `blackbox fork --cassette .blackbox/demo/cassette --at 8 --intervene ... -- <mcp-cmd>` to replay frozen history up to step #8, swap the response, and hand off live in an isolated sandbox.
+- `blackbox restore .blackbox/demo/cassette --seq 8 --before --out ./sandbox` to restore captured files from before the edit.
+- `blackbox fork --cassette .blackbox/demo/cassette --at 8 --intervene ... -- <mcp-cmd>` to replay frozen history up to step #8, swap the response, and hand off to a live process. A working copy provides no OS or network isolation. Without a snapshot the child can run in your current directory.
 - `blackbox export-tooldrift` or `blackbox export-toolwall` to pipe straight into `tooldrift check` or `toolwall replay`.
 
 ## Commands
 
 | Phase | Command |
 | --- | --- |
-| **Onboard** | `blackbox run [--llm-target <url>] [--openai-target <url>] [--anthropic-target <url>] [--workspace <dir>] -- <agent-cmd>` |
+| **Onboard** | `blackbox demo [--launch]` |
+| | `blackbox open <transcript.jsonl> \| --latest [auto\|codex\|claude-code] [--project <dir>] [--preview] [--redact-pii] [--launch]` |
+| | `blackbox run [--llm-target <url>] [--openai-target <url>] [--anthropic-target <url>] [--workspace <dir>] -- <agent-cmd>` |
 | **Capture** | `blackbox record --llm-target <url> [--llm-url-file <f>] [--workspace <dir>] -- <mcp-cmd>` |
 | | `blackbox record-mcp [--workspace <dir>] [--snapshot auto\|always\|none] -- <cmd>` |
 | | `blackbox record-mcp-http --target <url> [--port <n>] [--workspace <dir>]` |
@@ -142,7 +218,8 @@ From that same cassette you can also:
 | | `blackbox branches [--root <dir>] [--format text\|json]` |
 | | `blackbox replay-mcp --cassette <dir> [--mode strict\|fuzzy] [--intervene <r>]` |
 | | `blackbox replay-llm --cassette <dir> [--port <n>] [--mode fifo\|strict]` |
-| **Security & CI** | `blackbox diff <runA> <runB> [--format text\|markdown\|json] [--fail-on-diff]` |
+| **Security & CI** | `blackbox check [run] [--policy <policy.json>] [--spec <assertions.json>] [--format text\|json\|sarif]` |
+| | `blackbox diff <runA> <runB> [--align auto\|position] [--format text\|markdown\|json] [--fail-on-diff]` |
 | | `blackbox taint <cassette> [--format text\|markdown\|json] [--min-severity medium\|high\|critical] [--fail-on-taint]` |
 | | `blackbox assert <cassette> --spec <assertions.json>` |
 | | `blackbox shrink <cassette> [--policy <p>] [--policy-cmd <c>] [--taint] [--error] --out <dir>` |
@@ -165,7 +242,7 @@ From that same cassette you can also:
 | `2` | Baseline verification failed (tampered tape, manifest, or blob) |
 | `3` | Divergence detected (`--fail-on-divergence` / `--fail-on-diff`) |
 | `4` | Tainted flow detected (`--fail-on-taint`) |
-| `5` | One or more regression assertions failed (`assert`) |
+| `5` | Failed or insufficient evidence in `check` or `assert`, or insufficient evidence in `taint --fail-on-taint` |
 
 ## Cassette layout
 

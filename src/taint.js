@@ -1,4 +1,5 @@
 import { shortHash } from "./canonical.js";
+import { toolEvidence } from "./evidence.js";
 import { diffToolSurfaces } from "./interop.js";
 import { BLACKBOX_VERSION } from "./version.js";
 
@@ -100,6 +101,7 @@ export function analyzeTaint(reader, options = {}) {
   const minRank = SEVERITY_RANK[options.minSeverity ?? "medium"] ?? SEVERITY_RANK.medium;
 
   const events = reader.readEvents();
+  const { payloadGaps } = toolEvidence(reader, events);
   const sources = [];
   const findings = [];
 
@@ -224,6 +226,8 @@ export function analyzeTaint(reader, options = {}) {
     findingCount: findings.length,
     counts,
     tainted: findings.length > 0,
+    status: findings.length ? "fail" : payloadGaps.length ? "insufficient_evidence" : "pass",
+    gaps: payloadGaps,
     sources: sources.map((s) => ({
       seq: s.seq,
       tool: s.tool,
@@ -426,7 +430,7 @@ export function formatTaintText(report) {
     `Taint audit: ${report.runId} (root ${shortHash(report.rootHash)})`,
     `  sources:  ${report.sourceCount}`,
     `  findings: ${report.findingCount} (critical ${report.counts.critical}, high ${report.counts.high}, medium ${report.counts.medium})`,
-    `  verdict:  ${report.tainted ? "TAINTED FLOW DETECTED" : "CLEAN"}`,
+    `  verdict:  ${report.tainted ? "TAINTED FLOW DETECTED" : report.gaps.length ? "INSUFFICIENT EVIDENCE" : "CLEAN"}`,
   ];
   for (const f of report.findings) {
     const owaspTag = f.owasp?.length ? ` [${f.owasp.join(",")}]` : "";
@@ -440,7 +444,7 @@ export function formatTaintMarkdown(report) {
   const lines = [
     `## blackbox taint audit: \`${report.runId}\``,
     "",
-    `- **Verdict:** ${report.tainted ? "**TAINTED FLOW DETECTED**" : "CLEAN"}`,
+    `- **Verdict:** ${report.tainted ? "**TAINTED FLOW DETECTED**" : report.gaps.length ? "INSUFFICIENT EVIDENCE" : "CLEAN"}`,
     `- **Sources inspected:** ${report.sourceCount}`,
     `- **Findings:** ${report.findingCount} (critical ${report.counts.critical}, high ${report.counts.high}, medium ${report.counts.medium})`,
   ];
@@ -476,7 +480,7 @@ export function formatSarif(runId, findings = [], options = {}) {
   if (checkResult && !checkResult.ok) {
     for (const check of checkResult.checks ?? []) {
       if (check.ok) continue;
-      const ruleId = `blackbox/check/${check.name}`;
+      const ruleId = check.ruleId ?? `blackbox/check/${check.name}`;
       const isIntegrity = check.name === "integrity";
       ensureRule(ruleId, `blackbox check failed: ${check.name}`, isIntegrity ? ["MCP08"] : []);
       results.push({
@@ -489,7 +493,7 @@ export function formatSarif(runId, findings = [], options = {}) {
             physicalLocation: { artifactLocation: { uri: `${runId}/tape.jsonl` } },
           },
         ],
-        properties: { owasp: isIntegrity ? ["MCP08"] : [], runId },
+        properties: { owasp: isIntegrity ? ["MCP08"] : [], runId, status: check.status, seqs: check.seqs, nextStep: check.nextStep },
       });
     }
   }
@@ -538,6 +542,11 @@ export function formatSarif(runId, findings = [], options = {}) {
             rules: [...rulesMap.values()],
           },
         },
+        ...(checkResult?.investigation ? { properties: {
+          summary: checkResult.investigation.summary, focusSeq: checkResult.investigation.focusSeq,
+          source: checkResult.investigation.source.type, capabilities: checkResult.investigation.capabilities,
+          gaps: checkResult.investigation.gaps,
+        } } : {}),
         results,
       },
     ],

@@ -1,6 +1,6 @@
 {
   "name": "blackbox-agent",
-  "version": "0.6.1",
+  "version": "0.8.0",
   "type": "module",
   "description": "Flight recorder and counterfactual replay harness for AI agents: record MCP calls, LLM traffic, and workspace mutations into tamper-evident cassettes, then replay offline, fork live, audit taint lineage, and diff interventions.",
   "bin": {
@@ -11,13 +11,19 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "demo": "node scripts/demo.mjs && node scripts/render-svg.mjs",
+    "test:package": "node scripts/test-package.mjs",
+    "demo": "node bin/blackbox.js demo",
+    "demo:fixtures": "node scripts/demo.mjs",
+    "demo:site": "node scripts/build-demo-site.mjs",
     "scorecard": "node bin/blackbox.js scorecard"
   },
   "files": [
     "bin/",
     "src/",
+    "fixtures/demo-mcp-server.mjs",
+    "fixtures/demo-policy.json",
     "docs/timeline.svg",
+    "docs/demo/index.html",
     "action.yml",
     "CHANGELOG.md",
     "SECURITY.md",

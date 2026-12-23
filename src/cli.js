@@ -6,13 +6,16 @@ import { evaluateAssertions, formatAssertionsText, shrinkCassette } from "./asse
 import { formatBenchMarkdown, formatBenchText, runBench } from "./bench.js";
 import { packCassette, unpackCassette } from "./bundle.js";
 import { CassetteReader, listCassettes } from "./cassette.js";
+import { checkInputs } from "./check-inputs.js";
 import { generateCompletions } from "./completions.js";
 import { generateHookConfig, wrapMcpConfig } from "./config-wrap.js";
+import { runDemo } from "./demo.js";
 import { formatDoctorText, runDoctor } from "./doctor.js";
 import { buildBranchTree, forkReplaySession, formatBranchTreeText } from "./fork-engine.js";
-import { exportAtif, exportEvalsJsonl, findLatestLocalSession, importSessionFile } from "./formats.js";
+import { describeSession, exportAtif, exportEvalsJsonl, findLatestLocalSession, importSessionFile, sessionPreview } from "./formats.js";
 import { importToolwallLog, recordHookEvent } from "./hook-recorder.js";
 import { exportTooldriftSnapshot, exportToolwallLog } from "./interop.js";
+import { investigate } from "./investigation.js";
 import { runWithRecording } from "./launcher.js";
 import { startLlmRecorder } from "./llm-recorder.js";
 import { startMcpHttpRecorder } from "./mcp-http-recorder.js";
@@ -28,6 +31,7 @@ import {
   formatDiffMarkdown,
   formatDiffText,
   formatIncidentMarkdown,
+  formatImportScope,
   formatInspectText,
   formatReplayMarkdown,
   formatReplayText,
@@ -42,13 +46,16 @@ import { restoreWorkspaceSnapshot } from "./workspace.js";
 const HELP = `blackbox — Record, inspect, check, and replay AI agent runs
 
 Everyday commands:
+  blackbox demo [--launch]               Investigate a synthetic file edit offline
+  blackbox import <file>                 Import a transcript with secret redaction
+  blackbox open --latest codex|claude-code [--launch]   Inspect a local transcript
   blackbox rec -- <cmd> [args...]        Record an MCP server (auto-saves run)
   blackbox rec --llm <url> -- <cmd>      Record an agent with LLM proxy injected
   blackbox ls                            List recorded runs (numbered)
   blackbox show [run]                    Timeline + integrity + taint (default: last)
-  blackbox check [run] [policy.json]     Pass/fail gate (integrity + taint + optional policy)
+  blackbox check [run] [--policy file] [--spec file]   Run all requested checks
   blackbox replay [run] [file.json]      Replay with a policy or intervention recipe
-  blackbox open [run] [file.json]        Generate HTML report (add --launch to open browser)
+  blackbox open [run] [file.json]        Local HTML report (--launch, --pubkey <file>)
   blackbox setup                         Check environment and show MCP/hook setup
 
 Tip: [run] defaults to \`last\`, or takes a number from \`ls\`, a run ID prefix, or a path.
@@ -65,7 +72,8 @@ Advanced commands:
   blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact] [--redact-pii]
   blackbox wrap-config <mcp.json> [--out <file> | --in-place] [--workspace <dir>] [--out-root <dir>] [--only <a,b>] [--unwrap]
   blackbox install-hooks --agent <claude-code|cursor|codex> [--out <file>] [--session <id>]
-  blackbox import <file> | --latest [auto|claude-code|codex] [--format auto|claude-code|codex|atif|toolwall] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
+  blackbox open <transcript.jsonl> | --latest [auto|claude-code|codex] [--project <directory>] [--preview] [--redact-pii] [--launch]
+  blackbox import <file> | --latest [auto|claude-code|codex] [--project <directory>] [--format auto|claude-code|codex|atif|toolwall] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
   blackbox export <atif|otel|evals|md|tooldrift|toolwall> [run] [--out <file>] [--push <otlp-url>] [--header k=v]
   blackbox keygen [--out <dir>]
   blackbox sign [run] --key <priv.pem>
@@ -74,16 +82,17 @@ Advanced commands:
   blackbox branches [--root <dir>] [--format text|json]
   blackbox replay-mcp [run] [--mode strict|fuzzy] [--intervene <recipe.json>]
   blackbox replay-llm [run] [--port <n>] [--host <addr>] [--mode fifo|strict]
-  blackbox diff <runA> <runB> [--format text|markdown|json] [--fail-on-diff]
+  blackbox diff <runA> <runB> [--align auto|position] [--format text|markdown|json] [--fail-on-diff]
   blackbox taint [run] [--format text|markdown|json|sarif] [--min-severity medium|high|critical] [--fail-on-taint]
-  blackbox assert [run] --spec <assertions.json> [--format text|json]
+  blackbox check [run] [--policy <file> | --policy-cmd <trusted-cmd>] [--spec <file>] [--format text|json|sarif]
+  blackbox assert [run] --spec <assertions.json> [--format text|json|sarif]
   blackbox shrink [run] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--out <dir>]
   blackbox pack [run] --out <bundle.bbx.gz> [--scrub-bodies]
   blackbox unpack <bundle.bbx.gz> --out <dir> [--force]
   blackbox verify [run] [--pubkey <pub.pem>]
   blackbox inspect [run] [--format text|json]
   blackbox restore [run] [--seq <n>] [--before] --out <dir> [--force]
-  blackbox report [run] [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <runB>] [--out <report.html>]
+  blackbox report [run] [--pubkey <file>] [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <runB>] [--out <report.html>]
   blackbox export-tooldrift [run] [--which first|last|<seq>] [--out <snapshot.json>]
   blackbox export-toolwall [run] [--out <decisions.jsonl>]
   blackbox bench <run1> [run2...] [--spec <assertions.json>] [--prices <prices.json>] [--format text|markdown|json]
@@ -100,12 +109,13 @@ export function parseArgs(argv) {
   const rest = dashIdx === -1 ? [] : argv.slice(dashIdx + 1);
 
   const positionals = [];
-  const flags = {};
+  const flags = Object.create(null);
   const setFlag = (key, val) => {
     if (key === "header") {
       if (!Array.isArray(flags.header)) flags.header = [];
       flags.header.push(val);
     } else {
+      if (Object.hasOwn(flags, key)) throw new Error("Duplicate option --" + key);
       flags[key] = val;
     }
   };
@@ -118,11 +128,13 @@ export function parseArgs(argv) {
       } else {
         const key = tok.slice(2);
         const next = head[i + 1];
-        if (next !== undefined && !next.startsWith("--")) {
+        if (["fail-on-taint", "fail-on-divergence", "fail-on-diff", "launch", "md", "html", "preview", "redact-pii", "no-redact"].includes(key)) {
+          setFlag(key, true);
+        } else if (next !== undefined && !next.startsWith("--")) {
           setFlag(key, next);
           i++;
         } else {
-          flags[key] = true;
+          setFlag(key, true);
         }
       }
     } else if (tok === "-h") {
@@ -134,16 +146,67 @@ export function parseArgs(argv) {
   return { command: positionals[0] ?? null, args: positionals.slice(1), flags, rest };
 }
 
-export async function main(argv) {
-  const parsed = parseArgs(argv);
-  if (!parsed.command || parsed.flags.help || parsed.command === "help") {
-    const showAll = parsed.args[0] === "all" || Boolean(parsed.flags.all);
-    process.stdout.write(showAll ? HELP_ALL : HELP);
-    return parsed.command || parsed.flags.help ? 0 : 1;
-  }
+const gateFormats = {
+  check: ["text", "json", "sarif"],
+  assert: ["text", "json", "sarif"],
+  verify: ["text"],
+  taint: ["text", "markdown", "json", "sarif"],
+  replay: ["text", "markdown", "json"],
+};
+const gateOptions = {
+  check: ["spec", "policy", "policy-cmd"],
+  assert: ["spec"],
+  verify: ["pubkey"],
+  taint: ["min-severity", "fail-on-taint"],
+  replay: ["policy", "policy-cmd", "intervene", "fail-on-divergence"],
+};
 
+function validateGate({ command, flags, args, rest }) {
+  if (["latest", "project", "preview"].some(k => Object.hasOwn(flags, k))) {
+    if (!["open", "import"].includes(command)) throw new Error("Session selection requires open or import.");
+    if (flags.project && !flags.latest) throw new Error("--project requires --latest.");
+    if (flags.latest !== undefined && flags.latest !== true && !flags.latest.trim()) throw new Error("Empty --latest selector.");
+    if (flags.preview !== undefined && (flags.preview !== true || flags.launch || flags.out)) {
+      throw new Error("--preview cannot launch a browser or write output.");
+    }
+  }
+  for (const key of ["project", "file", "pubkey", "spec", "policy", "policy-cmd", "cassette", "intervene", "branch", "format", "out", "root"]) {
+    if (Object.hasOwn(flags, key) && !strFlag(flags[key])?.trim()) throw new Error("--" + key + " requires a value.");
+  }
+  if (flags.align !== undefined && (!["auto", "position"].includes(flags.align) ||
+      !(command === "diff" || (flags.branch && ["report", "open"].includes(command))))) {
+    throw new Error("--align auto|position requires diff or a report with --branch.");
+  }
+  if (flags.launch !== undefined && flags.launch !== true) throw new Error("--launch takes no value.");
+  if (flags.pubkey && !["verify", "open", "report"].includes(command) && !(command === "show" && flags.html)) {
+    throw new Error("--pubkey requires verify, open, report or show --html.");
+  }
+  if (!Object.hasOwn(gateOptions, command)) return;
+  for (const key of Object.keys(flags)) {
+    if (!["format", "root", "cassette", ...gateOptions[command]].includes(key)) {
+      throw new Error("Unsupported option for " + command + ": --" + key);
+    }
+  }
+  if (flags.format && !gateFormats[command].includes(flags.format)) throw new Error("Unsupported " + command + " format: " + flags.format);
+  if (flags["min-severity"] !== undefined && !["medium", "high", "critical"].includes(flags["min-severity"])) {
+    throw new Error("--min-severity must be medium, high or critical.");
+  }
+  const count = (flags.cassette ? 0 : 1) + (["check", "replay"].includes(command) ? 1 : 0);
+  if (args.length > count || rest.length) throw new Error("Unexpected extra arguments to " + command);
+}
+
+export async function main(argv) {
   try {
+    const parsed = parseArgs(argv);
+    if (!parsed.command || parsed.flags.help || parsed.command === "help") {
+      const showAll = parsed.args[0] === "all" || Boolean(parsed.flags.all);
+      process.stdout.write(showAll ? HELP_ALL : HELP);
+      return parsed.command || parsed.flags.help ? 0 : 1;
+    }
+    validateGate(parsed);
     switch (parsed.command) {
+      case "demo":
+        return await cmdDemo(parsed);
       case "rec":
         return await cmdRec(parsed);
       case "ls":
@@ -212,7 +275,7 @@ export async function main(argv) {
       case "unpack":
         return cmdUnpack(parsed);
       case "report":
-        return cmdReport(parsed);
+        return cmdOpen(parsed);
       case "export-tooldrift":
         return cmdExportTooldrift(parsed);
       case "export-toolwall":
@@ -401,9 +464,29 @@ async function cmdRecordHook({ flags }) {
   return 0;
 }
 
-function cmdImport({ args, flags }) {
+function chooseTranscript(args, flags) {
+  if (args.length + [flags.file, flags.latest, flags.toolwall, flags.cassette].filter(Boolean).length !== 1) {
+    throw new Error("Choose one transcript path or --latest [codex|claude-code].");
+  }
+  const format = strFlag(flags.format) ?? "auto";
+  const selected = flags.latest
+    ? findLatestLocalSession(flags.latest === true ? format : flags.latest, {
+        cwd: process.cwd(), project: flags.project,
+      })
+    : sessionPreview(args[0] ?? flags.file);
+  if (format !== "auto" && format !== selected.format) throw new Error("Transcript does not match --format " + format);
+  const preview = describeSession(selected) + "\nImport scope · User messages, assistant text and tool activity. No workspace snapshots.\n";
+  (flags.preview ? process.stdout : process.stderr).write(preview);
+  return selected;
+}
+
+function cmdImport({ args, flags, rest }) {
+  if (rest.length || args.length + [flags.file, flags.latest, flags.toolwall].filter(Boolean).length !== 1) {
+    throw new Error("import requires one file, --latest [codex|claude-code] or --toolwall <log.jsonl>.");
+  }
   const toolwallPath = strFlag(flags.toolwall);
   if (toolwallPath) {
+    if (flags.preview) throw new Error("--preview requires a Codex or Claude Code transcript.");
     const res = importToolwallLog({
       logPath: toolwallPath,
       outDir: strFlag(flags.out),
@@ -416,27 +499,18 @@ function cmdImport({ args, flags }) {
     );
     return 0;
   }
-  let filePath = args[0] ?? strFlag(flags.file);
-  let format = strFlag(flags.format) ?? "auto";
-  if (flags.latest) {
-    const agent = typeof flags.latest === "string" ? flags.latest : (format !== "auto" ? format : "auto");
-    const found = findLatestLocalSession(agent);
-    filePath = found.path;
-    if (format === "auto") format = found.format;
-    process.stderr.write(`[blackbox] found latest ${found.format} session: ${filePath}\n`);
-  }
-  if (!filePath) {
-    throw new Error("import requires <file> (claude-code, codex, atif, toolwall), --latest, or --toolwall <log.jsonl>.");
-  }
+  const selected = flags.latest || flags.preview ? chooseTranscript(args, flags) : null;
+  if (flags.preview) return 0;
   const res = importSessionFile({
-    filePath,
-    format,
+    filePath: selected?.path ?? args[0] ?? flags.file,
+    format: selected?.format ?? strFlag(flags.format) ?? "auto",
     outDir: strFlag(flags.out),
     label: strFlag(flags.label),
     redact: !flags["no-redact"],
     redactPii: Boolean(flags["redact-pii"]),
   });
   process.stdout.write(`Imported ${res.imported} ${res.format} event(s) -> ${res.dir}\n`);
+  if (res.summary) process.stdout.write(formatImportScope(res.summary) + "\n");
   return 0;
 }
 
@@ -447,6 +521,8 @@ async function cmdExport({ args, flags }) {
   }
   const runRef = args[1] ?? strFlag(flags.cassette);
   const reader = openRun(runRef, flags);
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   const outPath = strFlag(flags.out) ? resolve(strFlag(flags.out)) : null;
 
   const writeOut = (text, note) => {
@@ -553,84 +629,119 @@ async function cmdRec({ flags, rest }) {
 
 function cmdShow({ args, flags }) {
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
-  if (flags.html) {
-    return cmdOpen({ args, flags });
-  }
+  if (flags.html) return cmdOpen({ args, flags });
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   const format = flags.md ? "markdown" : (strFlag(flags.format) ?? "text");
   if (format === "markdown" || format === "md") {
     process.stdout.write(`${formatIncidentMarkdown(reader)}\n`);
-    return reader.verify().ok ? 0 : 2;
+    return 0;
   }
-  const verify = reader.verify();
+  const taint = analyzeTaint(reader);
   if (format === "json") {
-    const taint = verify.ok ? analyzeTaint(reader) : null;
-    process.stdout.write(
-      `${JSON.stringify({ manifest: reader.manifest, verify, taint, events: reader.readEvents() }, null, 2)}\n`,
-    );
-    return verify.ok ? 0 : 2;
+    process.stdout.write(JSON.stringify({ manifest: reader.manifest, verify, taint, investigation: investigate(reader, { verify, taintReport: taint }), events: reader.readEvents() }, null, 2) + "\n");
+    return 0;
   }
-  process.stdout.write(`${formatInspectText(reader)}\n\n`);
-  process.stdout.write(`Integrity: ${verify.ok ? "VERIFIED" : `TAMPERED (${verify.errors.join("; ")})`}\n`);
-  if (verify.ok) {
-    const taint = analyzeTaint(reader);
-    process.stdout.write(
-      `Taint:     ${taint.tainted ? `TAINTED (${taint.findingCount} finding(s))` : "CLEAN"}\n`,
-    );
-    for (const f of taint.findings.slice(0, 5)) {
-      const owaspTag = f.owasp?.length ? ` [${f.owasp.join(",")}]` : "";
-      process.stdout.write(`  [${f.severity.toUpperCase()}]${owaspTag} ${f.summary}\n`);
-    }
+  process.stdout.write(formatInspectText(reader, { verify, taintReport: taint }) + "\n\nIntegrity: VERIFIED\n");
+  const verdict = taint.tainted ? "TAINTED (" + taint.findingCount + " finding(s))"
+    : taint.gaps.length ? "INSUFFICIENT EVIDENCE" : "CLEAN";
+  process.stdout.write("Taint:     " + verdict + "\n");
+  for (const f of taint.findings.slice(0, 5)) {
+    const owaspTag = f.owasp?.length ? ` [${f.owasp.join(",")}]` : "";
+    process.stdout.write(`  [${f.severity.toUpperCase()}]${owaspTag} ${f.summary}\n`);
   }
-  return verify.ok ? 0 : 2;
+  return 0;
 }
 
-function cmdCheck({ args, flags }) {
-  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
-  const specFile = args[1] ?? strFlag(flags.spec) ?? strFlag(flags.policy);
-  const spec = { verifyIntegrity: true, noTaint: true };
-  if (specFile) {
-    const classified = classifyJsonFile(specFile);
-    if (classified.kind === "policy") {
-      spec.policyPath = classified.path;
-    } else if (classified.kind === "assertions") {
-      Object.assign(spec, classified.data);
-    } else {
-      const report = runCounterfactualReplay(reader, classified.path);
-      process.stdout.write(`${formatReplayText(report)}\n`);
-      if (!report.ok) return 2;
-      return report.diverged ? 3 : 0;
-    }
-  }
-  if (strFlag(flags["policy-cmd"])) spec.policyCmd = strFlag(flags["policy-cmd"]);
-  const res = evaluateAssertions(reader, spec);
-  const format = strFlag(flags.format) ?? "text";
+function printChecks(res, format) {
   if (format === "json") {
-    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
   } else if (format === "sarif") {
-    const taint = reader.verify().ok ? analyzeTaint(reader) : { findings: [] };
-    process.stdout.write(
-      `${JSON.stringify(formatSarif(reader.manifest.runId, taint.findings ?? [], { checkResult: res }), null, 2)}\n`,
-    );
+    const sarif = formatSarif(res.runId, res.findings, { checkResult: res });
+    process.stdout.write(JSON.stringify(sarif, null, 2) + "\n");
   } else {
-    process.stdout.write(`${formatAssertionsText(res)}\n`);
+    process.stdout.write(formatAssertionsText(res) + "\n");
   }
+  if (res.checks.some(c => c.name === "integrity" && !c.ok)) return 2;
   return res.ok ? 0 : 5;
 }
 
-function cmdOpen({ args, flags }) {
-  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
-  const recipeInput = buildRecipeInput(flags, args[1]);
+function cmdCheck({ args, flags }) {
+  const input = checkInputs(args[flags.cassette ? 0 : 1], flags);
+  if (input.recipe) return cmdReplay({ args, flags: { ...flags, "fail-on-divergence": true } });
+  const reader = openRun(flags.cassette ?? args[0], flags);
+  return printChecks(evaluateAssertions(reader, input.spec, input.options), flags.format);
+}
+
+function launchReport(file) {
+  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer.exe" : "xdg-open";
+  const result = spawnSync(opener, [file], { stdio: "ignore", timeout: 5000 });
+  if (result.error || result.status !== 0) {
+    process.stderr.write("Could not launch a browser. Open the printed report path manually.\n");
+  }
+}
+
+function shellQuote(s) {
+  return "'" + s.replaceAll("'", "'\\''") + "'";
+}
+
+async function cmdDemo({ args, flags, rest }) {
+  if (args.length || rest.length || Object.keys(flags).some(k => k !== "launch" || flags[k] !== true)) {
+    throw new Error("Usage: blackbox demo [--launch]");
+  }
+  const demo = await runDemo();
+  process.stdout.write([
+    "Synthetic demo · Issue #42 requested a retry fix.",
+    demo.incident, demo.simulation, "",
+    "Report  " + demo.report,
+    "Reproduce the denial with blackbox check (expected exit 5)",
+    "  node " + shellQuote(process.argv[1]) + " check " + shellQuote(demo.cassette) + " --policy " + shellQuote(demo.policy), "",
+  ].join("\n"));
+  if (flags.launch) launchReport(demo.report);
+  return 0;
+}
+
+function cmdOpen({ args, flags, rest = [] }) {
+  const transcript = flags.latest || flags.file || flags.preview || (!flags.cassette && /\.jsonl$/i.test(args[0]) && !existsSync(join(args[0], "manifest.json")));
+  let reader;
+  if (transcript) {
+    const allowed = ["latest", "file", "project", "preview", "redact-pii", "launch", "out", "root"];
+    if (rest.length || Object.keys(flags).some(k => !allowed.includes(k))) {
+      throw new Error("Use one transcript, optionally with --preview, --redact-pii, --root, --out or --launch.");
+    }
+    if (flags.out && existsSync(flags.out)) throw new Error("Choose a new report path. File already exists.");
+    const selected = chooseTranscript(args, flags);
+    if (flags.preview) return 0;
+    const result = importSessionFile({
+      filePath: selected.path, format: selected.format, runsRoot: flags.root,
+      redactPii: Boolean(flags["redact-pii"]),
+    });
+    process.stderr.write(formatImportScope(result.summary) + "\n");
+    reader = new CassetteReader(result.dir);
+  } else {
+    reader = openRun(flags.cassette ?? args[0], flags);
+  }
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
+  const signature = flags.pubkey ? verifyCassetteSignature(reader, flags.pubkey) : null;
+  if (signature && !signature.ok) {
+    process.stderr.write("Signature verification failed: " + signature.errors.join("; ") + "\n");
+    return 2;
+  }
+  const recipeInput = buildRecipeInput(flags, args[flags.cassette ? 0 : 1]);
   const replayReport = recipeInput ? runCounterfactualReplay(reader, recipeInput) : null;
-  const html = renderHtmlReport(reader, replayReport);
+  const branchDiff = flags.branch ? diffCassettes(reader, openRun(flags.branch, flags), { alignment: flags.align }) : null;
+  if ((branchDiff && !branchDiff.ok) || (replayReport && !replayReport.ok)) {
+    process.stderr.write("Baseline or comparison integrity check failed.\n");
+    return 2;
+  }
+  const html = renderHtmlReport(reader, replayReport, { branchDiff, signature });
+  process.stderr.write("Review before sharing. Local HTML can contain prompts, file contents, paths and metadata.\n");
   const outPath = resolve(strFlag(flags.out) ?? join(reader.dir, "report.html"));
   mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, html, "utf8");
+  writeFileSync(outPath, html, { flag: transcript ? "wx" : "w", mode: 0o600 });
   process.stdout.write(`${outPath}\n`);
-  if (flags.launch) {
-    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-    const openArgs = process.platform === "win32" ? ["/c", "start", "", outPath] : [outPath];
-    spawnSync(opener, openArgs, { stdio: "ignore" });
-  }
+  if (flags.launch) launchReport(outPath);
   return 0;
 }
 
@@ -669,12 +780,23 @@ function cmdVerify({ args, flags }) {
   return result.ok ? 0 : 2;
 }
 
+function reportIntegrityError(reader, verify, flags) {
+  if (flags.format === "json") {
+    process.stdout.write(JSON.stringify({ manifest: reader.manifest, verify, events: [] }, null, 2) + "\n");
+  } else {
+    process.stderr.write(formatVerifyText(reader.dir, verify) + "\n");
+  }
+  return 2;
+}
+
 function cmdInspect({ args, flags }) {
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   const format = strFlag(flags.format) ?? "text";
   if (format === "json") {
     process.stdout.write(
-      `${JSON.stringify({ manifest: reader.manifest, verify: reader.verify(), events: reader.readEvents() }, null, 2)}\n`,
+      `${JSON.stringify({ manifest: reader.manifest, verify, investigation: investigate(reader, { verify }), events: reader.readEvents() }, null, 2)}\n`,
     );
   } else {
     process.stdout.write(`${formatInspectText(reader)}\n`);
@@ -686,6 +808,9 @@ function buildRecipeInput(flags, positionalFile = null) {
   const intervene = strFlag(flags.intervene);
   const policyPath = strFlag(flags.policy);
   const policyCmd = strFlag(flags["policy-cmd"]);
+  if ([intervene, policyPath, policyCmd, positionalFile].filter(Boolean).length > 1) {
+    throw new Error("Conflicting inputs. Choose one policy, recipe or trusted policy command.");
+  }
   if (intervene) return intervene;
   if (policyCmd) {
     return {
@@ -812,7 +937,7 @@ function cmdDiff({ args, flags }) {
   if (!dirA || !dirB) throw new Error("diff requires <runA> <runB>.");
   const readerA = openRun(dirA, flags);
   const readerB = openRun(dirB, flags);
-  const diff = diffCassettes(readerA, readerB);
+  const diff = diffCassettes(readerA, readerB, { alignment: flags.align });
   const format = strFlag(flags.format) ?? "text";
 
   if (format === "json") process.stdout.write(`${JSON.stringify(diff, null, 2)}\n`);
@@ -832,11 +957,20 @@ function cmdTaint({ args, flags }) {
   const format = strFlag(flags.format) ?? "text";
   if (format === "json") process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(`${formatTaintMarkdown(report)}\n`);
-  else if (format === "sarif") process.stdout.write(`${JSON.stringify(formatSarif(reader.manifest.runId, report.findings ?? []), null, 2)}\n`);
+  else if (format === "sarif") {
+    let checkResult = null;
+    if (!report.ok) {
+      checkResult = { ok: false, checks: [{ name: "integrity", status: "fail", detail: report.errors.join("; ") }] };
+    } else if (report.status === "insufficient_evidence") {
+      checkResult = { ok: false, checks: [{ name: "taint", status: report.status, detail: report.gaps.map(g => g.reason).join("; ") }] };
+    }
+    process.stdout.write(JSON.stringify(formatSarif(reader.manifest.runId, report.findings ?? [], { checkResult }), null, 2) + "\n");
+  }
   else process.stdout.write(`${formatTaintText(report)}\n`);
 
   if (!report.ok) return 2;
   if (flags["fail-on-taint"] && report.tainted) return 4;
+  if (flags["fail-on-taint"] && report.status === "insufficient_evidence") return 5;
   return 0;
 }
 
@@ -844,13 +978,7 @@ function cmdAssert({ args, flags }) {
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const spec = strFlag(flags.spec);
   if (!spec) throw new Error("assert requires --spec <assertions.json>.");
-  const res = evaluateAssertions(reader, spec);
-  if ((strFlag(flags.format) ?? "text") === "json") {
-    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
-  } else {
-    process.stdout.write(`${formatAssertionsText(res)}\n`);
-  }
-  return res.ok ? 0 : 5;
+  return printChecks(evaluateAssertions(reader, spec), flags.format);
 }
 
 function cmdShrink({ args, flags }) {
@@ -874,8 +1002,9 @@ function cmdPack({ args, flags }) {
   const out = strFlag(flags.out);
   if (!out) throw new Error("pack requires --out <bundle.bbx.gz>.");
   const res = packCassette(dir, out, { scrubBodies: Boolean(flags["scrub-bodies"]) });
+  process.stderr.write("Review before sharing. Bundles can contain paths and identifying metadata even with --scrub-bodies.\n");
   process.stdout.write(
-    `Packed ${res.eventCount} events / ${res.blobCount} blob(s) (${res.bytes} bytes${res.scrubbedBodies ? ", scrubbed" : ""}${res.signed ? ", signed" : ""}) -> ${res.outPath}\n`,
+    `Packed ${res.eventCount} events / ${res.blobCount} blob(s) (${res.bytes} bytes${res.scrubbedBodies ? ", scrubbed" : ""}${res.signed ? ", signature present (unverified)" : ""}) -> ${res.outPath}\n`,
   );
   return 0;
 }
@@ -887,22 +1016,8 @@ function cmdUnpack({ args, flags }) {
   if (!out) throw new Error("unpack requires --out <dir>.");
   const res = unpackCassette(bundlePath, out, { force: Boolean(flags.force) });
   process.stdout.write(
-    `Unpacked ${res.eventCount} events / ${res.blobCount} blob(s) (verified${res.signed ? ", signed" : ""}, root ${res.rootHash.slice(0, 12)}) -> ${res.dir}\n`,
+    `Unpacked ${res.eventCount} events / ${res.blobCount} blob(s) (verified${res.signed ? ", signature present (unverified)" : ""}, root ${res.rootHash.slice(0, 12)}) -> ${res.dir}\n`,
   );
-  return 0;
-}
-
-function cmdReport({ args, flags }) {
-  const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
-  const recipeInput = buildRecipeInput(flags);
-  const replayReport = recipeInput ? runCounterfactualReplay(reader, recipeInput) : null;
-  const branchPath = strFlag(flags.branch);
-  const branchDiff = branchPath ? diffCassettes(reader, openRun(branchPath, flags)) : null;
-  const html = renderHtmlReport(reader, replayReport, { branchDiff });
-  const outPath = resolve(strFlag(flags.out) ?? join(reader.dir, "report.html"));
-  mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, html, "utf8");
-  process.stdout.write(`${outPath}\n`);
   return 0;
 }
 

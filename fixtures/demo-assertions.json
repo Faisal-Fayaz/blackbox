@@ -1,0 +1,4 @@
+{
+  "noErrors": true,
+  "requiredTools": ["fetch_issue", "write_file", "run_check"]
+}
