@@ -2,7 +2,13 @@
 
 All notable changes to `blackbox` are documented here.
 
-## 1.0.0-rc.1 — Unreleased
+## 1.0.0-rc.2 — 2026-12-25
+
+- **macOS compatibility fixes (from `87e585e`):** canonicalized `cwd`, `--project`, and recorded session `project` paths via `realpathSync` in `src/formats.js` (handling macOS `/var` → `/private/var` symlinks), replaced Bash 4+ `mapfile` with a portable `while IFS= read -r -d ''` loop in `action.yml` (macOS Bash 3.2), and isolated `TMPDIR` in `test/phase4-regression.test.js` so parallel `eval-suite` runs do not race temp cleanup assertions.
+- **Prerelease publishing:** updated `.github/workflows/release.yml` to publish prereleases to npm `--tag next` (`--prerelease` on GitHub Releases) and run `eval-suite` before publishing.
+- **Docs & demo:** linked the live GitHub Pages synthetic demo (`https://faisal-fayaz.github.io/blackbox/`) in `README.md` and updated `docs/evidence.md` and `docs/contract.md` with hosted CI verification status (Ubuntu Node `22`/`24`, `action`, and macOS Node `22` green; macOS Node `24`, Windows CI, independent cases, and external testers remain open).
+
+## 1.0.0-rc.1 — 2026-12-23
 
 - Published the public contract ([docs/contract.md](docs/contract.md)): supported formats, Node/OS support matrix, CLI exit codes, experimental command labels (`fork` live handoff, `watch`, `record-mcp-http`), upgrade notes from `v0.6.1`, retention/cleanup rules, and JSON Schemas (`docs/schemas/assertion-spec.schema.json`, `docs/schemas/regression-case.schema.json`).
 - Captured a genuine frozen `v0.6.1` compatibility cassette at `fixtures/compat/v0.6.1/cassette` directly from tag `v0.6.1` (`daece52`).

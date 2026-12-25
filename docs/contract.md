@@ -1,4 +1,4 @@
-# Blackbox Public Contract (`v1.0.0-rc.1`)
+# Blackbox Public Contract (`v1.0.0-rc.2`)
 
 This document defines the supported interfaces, formats, exit codes, compatibility guarantees, experimental boundaries, upgrade notes, and data-retention guidance for `blackbox-agent`.
 
@@ -6,9 +6,10 @@ This document defines the supported interfaces, formats, exit codes, compatibili
 
 | Dimension | Status | Notes |
 | --- | --- | --- |
-| Node.js | `>= 22` | Zero runtime dependencies. Locally verified on Linux Node `24.22.0`; Node `22` runs in CI matrix once hosted CI runs. |
-| Linux | Supported | Primary development and verification platform. |
-| macOS / Windows | Partial / unverified locally | Path handling and launcher fallbacks (`open`, `explorer.exe`) exist, and CI should test each workflow on macOS/Windows before claiming parity. |
+| Node.js | `>= 22` | Zero runtime dependencies. Verified in hosted CI on Linux Node `22`/`24` and macOS Node `22` (`87e585e`). |
+| Linux | Supported | Primary development platform; Ubuntu Node `22`, Node `24`, and `action` dogfood jobs pass in CI. |
+| macOS | Node `22` verified | `87e585e` passed `test (macos-latest, 22)` in hosted CI; `test (macos-latest, 24)` pending runner capacity. |
+| Windows | Unverified | Launcher fallback (`explorer.exe`) exists; add and pass Windows CI before claiming parity. |
 | Compatibility baseline | `v0.6.1` (`daece52`) | Frozen fixture at [`fixtures/compat/v0.6.1/cassette`](../fixtures/compat/v0.6.1/cassette). |
 
 ## Stability Labels
@@ -82,7 +83,7 @@ blackbox share <run> --out ./public-report
 blackbox shrink <run> --spec guard.json --out ./shrunk-run
 ```
 
-## Upgrade Notes (`v0.6.1` -> `v1.0.0-rc.1`)
+## Upgrade Notes (`v0.6.1` -> `v1.0.0-rc.2`)
 
 - **Combined `check` flags:** `--policy` and `--spec` are now both enforced; passing a green `--spec` can no longer silence a denied policy.
 - **`insufficient_evidence` fails closed:** required checks without complete snapshots, tool outcomes, or transcript completion tracking exit `5` instead of passing. Re-import older Codex and Claude Code JSONL transcripts to gain `tracksIncompleteCalls`.

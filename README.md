@@ -28,7 +28,7 @@ Leave off `--launch` for terminal output and a local HTML path. Run the printed 
 
 Each demo uses a fresh directory under your system temporary directory. It runs the bundled MCP fixture without API keys or model calls, reads no personal transcripts and leaves your default recording unchanged. After installation the demo works offline. To clean up, remove only the printed report's enclosing `blackbox-demo-…` directory.
 
-Open the [self-contained synthetic report](docs/demo/index.html) locally. To build the same page from source, run `npm run demo:site`. The output in `docs/demo/index.html` is ready for static hosting.
+Try the [live synthetic report](https://faisal-fayaz.github.io/blackbox/) or open [docs/demo/index.html](docs/demo/index.html) locally. To build the same page from source, run `npm run demo:site`. The output in `docs/demo/index.html` is ready for static hosting.
 
 ## Investigate and compare runs
 
