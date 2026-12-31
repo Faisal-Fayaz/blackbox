@@ -28,8 +28,7 @@ node bin/blackbox.js scorecard --format markdown
 Items below reflect exact verified status before declaring a final `1.0.0`:
 
 - [x] **Live synthetic demo:** deployed via GitHub Pages at [faisal-fayaz.github.io/blackbox](https://faisal-fayaz.github.io/blackbox/) (`run 51373144302`, HTTP `200`).
-- [x] **Node 22 verification (Linux & macOS):** passed in hosted GitHub Actions on `87e585e` (`run 51345755051`), alongside Ubuntu Node `24` and the composite `action` dogfood job.
-- [ ] **macOS Node 24 runner run:** `87e585e` was cancelled due to GitHub hosted macOS arm64 runner capacity (not a test failure); re-verify on the `v1.0.0-rc.2` CI run.
+- [x] **Node 22 & 24 verification (Linux & macOS):** all 5 jobs passed in hosted GitHub Actions on `8e53766` (`run 51761302595`: Ubuntu Node `22`/`24`, macOS Node `22`/`24`, and the composite `action` dogfood job).
 - [ ] **Windows OS matrix:** no Windows CI job has run yet.
 - [ ] **Independent cases:** add at least 5 independently authored external cases (currently 0).
 - [ ] **Browser QA script:** `scripts/test-report.mjs` passed earlier on Chrome `159.0.8154.58` (`10,000` events: `334 ms` generate, `231–366 ms` load, `22–36 ms` filter); keep `playwright-core` installed outside runtime dependencies when running it.

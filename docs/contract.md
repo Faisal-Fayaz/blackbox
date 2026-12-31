@@ -6,9 +6,9 @@ This document defines the supported interfaces, formats, exit codes, compatibili
 
 | Dimension | Status | Notes |
 | --- | --- | --- |
-| Node.js | `>= 22` | Zero runtime dependencies. Verified in hosted CI on Linux Node `22`/`24` and macOS Node `22` (`87e585e`). |
+| Node.js | `>= 22` | Zero runtime dependencies. Verified in hosted CI on Linux and macOS for both Node `22` and Node `24` (`8e53766`, run `51761302595`). |
 | Linux | Supported | Primary development platform; Ubuntu Node `22`, Node `24`, and `action` dogfood jobs pass in CI. |
-| macOS | Node `22` verified | `87e585e` passed `test (macos-latest, 22)` in hosted CI; `test (macos-latest, 24)` pending runner capacity. |
+| macOS | Supported | Verified in hosted CI on both Node `22` and Node `24` (`8e53766`, run `51761302595`). |
 | Windows | Unverified | Launcher fallback (`explorer.exe`) exists; add and pass Windows CI before claiming parity. |
 | Compatibility baseline | `v0.6.1` (`daece52`) | Frozen fixture at [`fixtures/compat/v0.6.1/cassette`](../fixtures/compat/v0.6.1/cassette). |
 
