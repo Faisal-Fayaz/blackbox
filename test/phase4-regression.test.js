@@ -42,7 +42,10 @@ function runAction(inputs, cwd) {
   }
   const ghOut = join(cwd, `gh-out-${Math.random().toString(16).slice(2)}.txt`);
   writeFileSync(ghOut, "");
-  const res = spawnSync("bash", ["-c", script], {
+  const bashBin = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const res = spawnSync(bashBin, ["-c", script], {
     encoding: "utf8",
     cwd,
     env: { ...env, GITHUB_OUTPUT: ghOut },

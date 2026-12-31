@@ -1,62 +1,67 @@
-# Launch Drafts — `blackbox`
+# Launch Kit — `blackbox` (`v1.0.0-rc.2`)
 
-## Quickstart for 0.7.0
+Live synthetic demo: https://faisal-fayaz.github.io/blackbox/
+Try locally (zero API keys, zero setup):
 
-After the npm release, lead with `npx --yes --package=blackbox-agent -- blackbox demo --launch`. Show the captured file diff at step 8, then run the printed policy check. Explain that the denial is simulated. Keep personal transcripts out of public demos.
-
-For the static sample, run `npm run demo:site` in a clean checkout. Review `docs/demo/index.html` offline and publish only the generated synthetic page when ready. The local demo and the page share the same fixture. The manual **Publish synthetic demo** workflow rebuilds the page and deploys just that HTML file to GitHub Pages. Running it replaces the current Pages site for the repository.
+```bash
+npx --yes --package=blackbox-agent@next -- blackbox demo --launch
+```
 
 ## Show HN
 
-**Title:** Show HN: Blackbox – Zero-dep flight recorder, taint auditor & replay harness for AI agents
+**Title:** Show HN: Blackbox turns a coding agent's bad file edit into a local regression test
 
 **Body:**
 
-Most AI agent guardrails log *which tool* got called. When something goes wrong, they don't preserve *what the server returned*, *which `tools/list` schema was advertised*, *what the LLM streamed*, or *what changed on disk*.
+When a coding agent breaks something, logs usually show *which tool* ran — not what the server returned, which file actually changed on disk, or how to catch the same mistake next time.
 
-I built **blackbox** (`npm i -g blackbox-agent`, or `npx -p blackbox-agent blackbox --help`; zero runtime dependencies, Node >= 22) to turn agent runs into deterministic, diffable, tamper-evident artifacts:
+I built **blackbox** (Node 22+, zero runtime dependencies, local-first) around one workflow:
 
-```bash
-blackbox rec -- node my-server.mjs     # record MCP (or --http <url>, --llm <url> -- <agent>)
-blackbox ls                             # list runs (numbered, newest = last)
-blackbox show                           # timeline + integrity + taint + est. USD cost
-blackbox check --format sarif           # CI gate: integrity + taint + MCP rug pulls + policy
-blackbox replay last my-policy.json     # counterfactual replay (auto-detects policy vs recipe)
-blackbox open                           # self-contained HTML report (--launch opens browser)
-```
-
-What's inside:
-- **Tamper-evident & signed cassettes:** `manifest.json` + SHA-256 hash-chained `tape.jsonl` + deduplicated blobs (incl. base64 MCP media), optional Ed25519 `keygen` / `sign` / `verify --pubkey`, deterministic write-time `<REDACTED:8hex>` secret redaction, and opt-in `--redact-pii` (emails, SSNs, Luhn-checked cards, phones, IPv4).
-- **Zero-friction capture & import:** MCP stdio and Streamable HTTP/SSE proxies, unbuffered OpenAI (incl. Responses API) / Anthropic SSE proxy, W3C `traceparent` capture, appendable hooks, `wrap-config`, plus `blackbox import --latest` for real Claude Code & Codex CLI JSONL transcripts and ATIF / `toolwall` logs.
-- **Time-travel, fork-and-resume & live tail:** git-aware workspace snapshots, path-jailed `restore`, `blackbox fork --at <seq>` with a restored working copy when available and live handoff, `blackbox watch` with real-time rug-pull & taint alerts, ddmin `shrink`, `.bbx.gz` bundles, and Pareto `bench`.
-- **OWASP MCP Top 10 & ecosystem export:** zero-LLM taint lineage (zero-width, URL, base64, multi-hop) + mid-session `tools/list` rug-pull detection (`MCP03`), SARIF 2.1.0 for GitHub Code Scanning, OpenTelemetry GenAI + MCP `OTLP/JSON` (`export otel --push`), `ATIF-v1.5` (`export atif`), eval JSONL (`export evals`), PR-ready Markdown incident summaries (`show --md`), and a root-jailed read-only `blackbox mcp` server (9 tools).
+1. Open the interactive synthetic report (or your latest Codex / Claude Code session):
+   - Live demo: https://faisal-fayaz.github.io/blackbox/
+   - Local demo: `npx --yes --package=blackbox-agent@next -- blackbox demo --launch`
+   - Your project: `blackbox open --latest codex --preview` (or `claude-code`)
+2. Find the exact step and evidence behind a failure. Blackbox separates `recorded` facts, `inferred` associations, and `simulated` policy denials, and fails closed with `insufficient_evidence` when snapshots or tool results are missing.
+3. Generate a narrow plain-JSON guard with `blackbox generate-check` and confirm it fails on the original bug before saving.
+4. Re-run changed code against fixed external stubs with `blackbox regress` (live/writer tools execute for real in a temp workspace; ambient credentials are stripped in offline mode).
+5. Share a reviewed view-only public bundle/HTML/Markdown/SARIF report via `blackbox share --preview` — allowlist-only with placeholders (`tool_1`, `file_1`, `rule_1`) and no automatic uploads.
 
 Repo: https://github.com/Faisal-Fayaz/blackbox
-npm: https://www.npmjs.com/package/blackbox-agent
+Contract & schemas: https://github.com/Faisal-Fayaz/blackbox/blob/main/docs/contract.md
+Evidence & open gates: https://github.com/Faisal-Fayaz/blackbox/blob/main/docs/evidence.md
 
-On a frozen 42-case scorecard (`blackbox scorecard`): `15/15` attack recall (incl. obfuscated prompt injection + mid-session `MCP03` rug pulls, F1 `1.0`), `0/10` benign false positives, `6/6` tamper caught, `3/3` Ed25519 signature checks, `0/4` secret leaks, and `0/4` opt-in PII leaks.
-
-Would love feedback on which agent frameworks, OTel backends, or MCP transports you'd want supported next.
+Honest caveats: it's currently `v1.0.0-rc.2` on npm `next` (`latest` is still `0.6.1`). Our 42-case frozen scorecard and 26-case expanded eval suite are both synthetic maintainer-authored suites — they do not establish general detection accuracy. Looking for 5 developers (Codex / Claude Code / MCP maintainers) to try the demo and contribute minimal synthetic cases.
 
 ---
 
 ## X / Twitter
 
-Built **blackbox** v0.8.0 — a zero-dep flight recorder & counterfactual replay harness for MCP + LLM agents.
+Built **blackbox** `v1.0.0-rc.2` — a zero-dep local debugger that turns a coding agent's bad file edit into a regression test.
 
-• 5-command UX: `rec`, `ls`, `show`, `check`, `replay` (plus `open` for interactive HTML)
-• Summary-first offline HTML report with evidence labels, permalinks, & retry-aware `diff --align auto`
-• Import real Claude Code / Codex transcripts (`blackbox import --latest`) & ATIF
-• Export OTel GenAI+MCP OTLP, SARIF 2.1.0, ATIF-v1.5, eval JSONL, & PR Markdown
-• Ed25519 cassette signing, `<REDACTED:8hex>` secret tags, & opt-in `--redact-pii`
-• Zero-LLM taint lineage + mid-session `MCP03` rug-pull detection + live `watch`
-• `fork --at <seq>`, ddmin `shrink`, Pareto `bench`, read-only `blackbox mcp`
+- Live demo: https://faisal-fayaz.github.io/blackbox/
+- `npx --yes --package=blackbox-agent@next -- blackbox demo --launch`
+- Fails closed on missing snapshots/tool outcomes (`insufficient_evidence`)
+- `generate-check` -> plain-JSON guard verified against the original bug
+- `regress` -> runs changed code live against fixed stubs (offline, zero API keys)
+- `share --preview` -> view-only allowlist exports (`tool_1`, `file_1`, `rule_1`)
 
-`npx -p blackbox-agent blackbox --help`
 https://github.com/Faisal-Fayaz/blackbox
 
 ---
 
-## awesome-mcp submission line
+## 30-second captioned demo shotlist
 
-- **[blackbox](https://github.com/Faisal-Fayaz/blackbox)** — Zero-dependency flight recorder, fork-and-resume counterfactual replay harness, OWASP MCP taint & rug-pull auditor (SARIF / OTel / ATIF / Ed25519), and read-only cassette MCP server for AI agents.
+1. **0–5 s:** Show the `config/auth.json` diff (`"strict"` -> `"permissive"`) in the live HTML report.
+2. **5–15 s:** Click step `#8` (`write_file`), inspect arguments/result, and point out the `Simulated` denial badge vs `Recorded` edit.
+3. **15–20 s:** Click **Guard this file** and run `blackbox generate-check ... --require-tool run_check --out guard.json`.
+4. **20–30 s:** Run `blackbox regress` against `--impl broken` (exit `5`, red) then `--impl fixed` (exit `0`, green).
+
+Keep captions concise; avoid personal transcripts or machine paths.
+
+---
+
+## 5-tester outreach script
+
+> Hey — I'm testing a small open-source local debugger for coding agents (Node 22+, zero deps, no account/API keys).
+> Could you open https://faisal-fayaz.github.io/blackbox/ without coaching and tell me how long it takes to answer: **"Which step changed the file, and how do you know?"**
+> If you're up for step 2, run `npx --yes --package=blackbox-agent@next -- blackbox demo --launch` or `open --latest codex --preview` on your own machine and send back whatever felt confusing (no transcripts needed).

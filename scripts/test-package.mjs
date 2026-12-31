@@ -22,12 +22,24 @@ function execute(expected, ...args) {
   return child.stdout;
 }
 
+function parseQuotedArgs(line) {
+  const args = [];
+  const re = /'((?:[^']|'\\'')*)'|(\S+)/g;
+  let match;
+  while ((match = re.exec(line.trim()))) {
+    args.push(match[1] !== undefined ? match[1].replaceAll("'\\''", "'") : match[2]);
+  }
+  return args;
+}
+
 const reports = new Set();
 function checkDemo(output) {
   assert.match(output, /#8.*write_file.*strict.*permissive/);
   const command = output.split("\n").find(line => line.startsWith("  node "));
   assert.ok(command, "demo must print a command that also works after npx exits");
-  const check = spawnSync("sh", ["-c", command], { cwd: project, env, encoding: "utf8" });
+  const tokens = parseQuotedArgs(command);
+  assert.equal(tokens[0], "node");
+  const check = spawnSync(process.execPath, tokens.slice(1), { cwd: project, env, encoding: "utf8" });
   assert.equal(check.status, 5, check.stderr);
   assert.match(check.stdout, /write_file#8 .*deny-config-write/);
   const report = output.match(/^Report\s+(.+\.html)$/m)[1];
@@ -46,13 +58,17 @@ try {
     "--pack-destination", dir).trim();
   assert.equal(basename(archive), archive);
   const tarball = join(dir, archive);
-  // Exercise --launch without opening a real browser, even on developer machines.
-  const launcher = process.platform === "darwin" ? "open" : "xdg-open";
-  writeFileSync(join(dir, launcher), '#!/bin/sh\nprintf "%s" "$1" > "$HOME/launched"\n', { mode: 0o700 });
+  // Exercise --launch without opening a real browser on POSIX developer machines.
+  const canStubLauncher = process.platform !== "win32";
+  if (canStubLauncher) {
+    const launcher = process.platform === "darwin" ? "open" : "xdg-open";
+    writeFileSync(join(dir, launcher), '#!/bin/sh\nprintf "%s" "$1" > "$HOME/launched"\n', { mode: 0o700 });
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
-    const output = execute(0, npx, "--yes", "--package=" + tarball, "--", "blackbox", "demo", "--launch");
+    const demoArgs = canStubLauncher ? ["blackbox", "demo", "--launch"] : ["blackbox", "demo"];
+    const output = execute(0, npx, "--yes", "--package=" + tarball, "--", ...demoArgs);
     const root = checkDemo(output);
-    assert.equal(readFileSync(join(dir, "launched"), "utf8"), join(root, "report.html"));
+    if (canStubLauncher) assert.equal(readFileSync(join(dir, "launched"), "utf8"), join(root, "report.html"));
     assert.deepEqual(readdirSync(project), []);
   }
   writeFileSync(join(project, "package.json"), '{"private":true}\n');

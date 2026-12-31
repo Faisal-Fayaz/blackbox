@@ -1,0 +1,31 @@
+name: Synthetic fixture contribution
+description: Propose a minimal synthetic Codex, Claude Code, or MCP regression case.
+labels: ["fixture", "good first issue"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Codex transcript import
+        - Claude Code transcript import
+        - Native MCP recording / snapshots
+        - Retry-aware diff alignment
+        - Fresh-code regression case (blackbox regress)
+        - Public export / privacy scrub
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: What failure or edge case does this catch?
+      description: Describe the expected verdict (pass, fail, or insufficient_evidence) and why.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy confirmation
+      options:
+        - label: This fixture is 100% synthetic and contains no real transcripts, secrets, emails, or private paths.
+          required: true

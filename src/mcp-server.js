@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 
 import { CassetteReader, listCassettes } from "./cassette.js";
@@ -148,7 +148,7 @@ export const BLACKBOX_MCP_TOOLS = [
 function resolveJailedRun(rootDir, runRef) {
   const root = resolve(rootDir);
   const target = resolve(join(root, String(runRef ?? "")));
-  if (target !== root && !target.startsWith(`${root}/`)) {
+  if (target !== root && !target.startsWith(root + sep)) {
     throw new Error(`Run path escapes configured root: ${runRef}`);
   }
   return new CassetteReader(target);

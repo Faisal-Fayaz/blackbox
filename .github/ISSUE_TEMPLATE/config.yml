@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability (private)
+    url: https://github.com/Faisal-Fayaz/blackbox/security/advisories/new
+    about: Report privacy defects, false passes, or command-injection issues privately.

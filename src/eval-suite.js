@@ -1,6 +1,7 @@
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 import { evaluateAssertions, shrinkCassette } from "./assert-shrink.js";
@@ -12,7 +13,7 @@ import { packPublicBundle, renderPublicOutputs } from "./public-export.js";
 import { runRegressionCase } from "./regression.js";
 import { diffCassettes } from "./replay-engine.js";
 
-const REPO_ROOT = resolve(new URL("..", import.meta.url).pathname);
+const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const COMPAT_V061 = join(REPO_ROOT, "fixtures", "compat", "v0.6.1", "cassette");
 const REGRESSION_CASE = join(REPO_ROOT, "fixtures", "cases", "retry-auth-guard");
 const REGRESSION_RUNNER = join(REGRESSION_CASE, "runners", "retry-server.mjs");

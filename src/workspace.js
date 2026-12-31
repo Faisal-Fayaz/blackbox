@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { diffLines, sha256 } from "./canonical.js";
 import { isSensitiveFile, redactString } from "./redact.js";
@@ -292,7 +292,7 @@ export function restoreWorkspaceSnapshot(reader, options = {}) {
       throw new Error(`Unsafe snapshot path rejected during restore: ${rel}`);
     }
     const targetPath = resolve(join(dest, rel));
-    if (targetPath !== dest && !targetPath.startsWith(`${dest}/`)) {
+    if (targetPath !== dest && !targetPath.startsWith(dest + sep)) {
       throw new Error(`Snapshot path escapes target directory: ${rel}`);
     }
 
