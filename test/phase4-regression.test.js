@@ -27,7 +27,7 @@ function cli(args, env = process.env) {
 }
 
 function runAction(inputs, cwd) {
-  const yml = readFileSync(join(REPO_ROOT, "action.yml"), "utf8");
+  const yml = readFileSync(join(REPO_ROOT, "action.yml"), "utf8").replaceAll("\r\n", "\n");
   const idx = yml.indexOf("      run: |\n");
   assert.ok(idx !== -1, "action.yml run block not found");
   const script = yml

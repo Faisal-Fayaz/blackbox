@@ -16,7 +16,7 @@ test("demo is repeatable offline, isolated from the project, and opens at the ob
   writeFileSync(join(old, "keep"), "my demo");
   const real = new CassetteWriter(join(cwd, ".blackbox", "runs", "real"));
   real.finalize();
-  const env = { HOME: home, TMPDIR: home, PATH: "", DEMO_POISONED: "1" };
+  const env = { HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, PATH: "", DEMO_POISONED: "1" };
   const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", cwd, env, timeout: 15000 });
   assert.match(cli("--help").stdout, /blackbox demo .*[\s\S]*blackbox import /);
   assert.match(cli("completions", "bash").stdout, /\bdemo\b/);

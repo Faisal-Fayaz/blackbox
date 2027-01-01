@@ -5,7 +5,7 @@
  * write_file, run_check). Writes are jailed to process.env.DEMO_WORKSPACE.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 
 const WORKSPACE = resolve(process.env.DEMO_WORKSPACE ?? process.cwd());
@@ -62,7 +62,7 @@ const TOOLS = [
 
 function safePath(rel) {
   const full = resolve(join(WORKSPACE, rel));
-  if (full !== WORKSPACE && !full.startsWith(`${WORKSPACE}/`)) {
+  if (full !== WORKSPACE && !full.startsWith(WORKSPACE + sep)) {
     throw new Error(`Path escapes workspace: ${rel}`);
   }
   return full;

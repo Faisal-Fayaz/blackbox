@@ -17,7 +17,7 @@ function makeTmp(prefix) {
 }
 
 function extractActionScript() {
-  const yml = readFileSync(join(REPO_ROOT, "action.yml"), "utf8");
+  const yml = readFileSync(join(REPO_ROOT, "action.yml"), "utf8").replaceAll("\r\n", "\n");
   const idx = yml.indexOf("      run: |\n");
   assert.ok(idx !== -1, "action.yml run block not found");
   return yml
@@ -47,7 +47,7 @@ function runAction(inputs, tmpDir) {
   const script = extractActionScript();
   assert.ok(!script.includes("${{"), "Action inputs must stay outside the shell script");
   const env = { ...process.env, GITHUB_ACTION_PATH: REPO_ROOT };
-  const yml = readFileSync(join(REPO_ROOT, "action.yml"), "utf8");
+  const yml = readFileSync(join(REPO_ROOT, "action.yml"), "utf8").replaceAll("\r\n", "\n");
   for (const [, key, input] of yml.matchAll(/(BBX_[A-Z_]+): \$\{\{ inputs\.([a-z-]+) \}\}/g)) {
     env[key] = vals[input];
   }
@@ -198,7 +198,7 @@ test("action.yml composite script handles verify+pubkey, check+sarif-out+md-out,
 test("Action combines both checks and forwards literal paths with and without SARIF", (t) => {
   const dir = makeTmp("combined");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const cassette = join(dir, 'run with "quotes" and $HOME');
+  const cassette = join(dir, process.platform === "win32" ? "run with 'quotes' and $HOME" : 'run with "quotes" and $HOME');
   const w = new CassetteWriter(cassette);
   w.append("mcp.tool_call", { tool: "write_file", isError: false },
     { payload: { arguments: { path: "config/auth.json" }, result: { ok: true } } });

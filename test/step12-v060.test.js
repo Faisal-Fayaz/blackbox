@@ -105,7 +105,7 @@ test("findLatestLocalSession, >15-line Claude header detection, Codex turn_conte
 
     const codexOut = join(home, "cass-codex");
     execFileSync(process.execPath, [BIN, "import", "--latest", "codex", "--out", codexOut], {
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
       encoding: "utf8",
     });
     const xReader = new CassetteReader(codexOut);

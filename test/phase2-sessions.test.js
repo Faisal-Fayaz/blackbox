@@ -25,7 +25,7 @@ function setup(t) {
     const path = join(home, base, file + ".jsonl");
     mkdirSync(dirname(path), { recursive: true });
     const body = readFileSync(resolve("fixtures/transcripts/v1", agent + ".jsonl"), "utf8");
-    writeFileSync(path, body.replace(/\/examples\/(retry|checkout)/, project));
+    writeFileSync(path, body.replace(/\/examples\/(retry|checkout)/, JSON.stringify(project).slice(1, -1)));
     utimesSync(path, time, time);
     return path;
   }
