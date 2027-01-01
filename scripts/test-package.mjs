@@ -8,10 +8,13 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 const dir = mkdtempSync(join(tmpdir(), "blackbox-package-"));
 const project = join(dir, "empty");
 const npm = process.env.npm_execpath;
-const bin = join(project, "node_modules", ".bin", "blackbox");
+const bin = process.platform === "win32"
+  ? join(project, "node_modules", "blackbox-agent", "bin", "blackbox.js")
+  : join(project, "node_modules", ".bin", "blackbox");
 const spec = resolve("fixtures/demo-assertions.json");
 const env = {
-  HOME: dir, TMPDIR: dir, npm_config_cache: join(dir, "cache"), npm_config_offline: "true",
+  HOME: dir, USERPROFILE: dir, TMPDIR: dir, TEMP: dir, TMP: dir,
+  npm_config_cache: join(dir, "cache"), npm_config_offline: "true",
   PATH: [dir, dirname(process.execPath), process.env.PATH].join(delimiter),
 };
 
