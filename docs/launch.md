@@ -1,10 +1,12 @@
-# Launch Kit — `blackbox` (`v1.0.0-rc.2`)
+# Launch Kit — `blackbox` (`v1.0.0`)
+
+> Publish/post after tagging `v1.0.0` and confirming `blackbox-agent@1.0.0` is live on npm `latest`.
 
 Live synthetic demo: https://faisal-fayaz.github.io/blackbox/
 Try locally (zero API keys, zero setup):
 
 ```bash
-npx --yes --package=blackbox-agent@next -- blackbox demo --launch
+npx --yes --package=blackbox-agent -- blackbox demo --launch
 ```
 
 ## Show HN
@@ -19,7 +21,7 @@ I built **blackbox** (Node 22+, zero runtime dependencies, local-first) around o
 
 1. Open the interactive synthetic report (or your latest Codex / Claude Code session):
    - Live demo: https://faisal-fayaz.github.io/blackbox/
-   - Local demo: `npx --yes --package=blackbox-agent@next -- blackbox demo --launch`
+   - Local demo: `npx --yes --package=blackbox-agent -- blackbox demo --launch`
    - Your project: `blackbox open --latest codex --preview` (or `claude-code`)
 2. Find the exact step and evidence behind a failure. Blackbox separates `recorded` facts, `inferred` associations, and `simulated` policy denials, and fails closed with `insufficient_evidence` when snapshots or tool results are missing.
 3. Generate a narrow plain-JSON guard with `blackbox generate-check` and confirm it fails on the original bug before saving.
@@ -30,16 +32,16 @@ Repo: https://github.com/Faisal-Fayaz/blackbox
 Contract & schemas: https://github.com/Faisal-Fayaz/blackbox/blob/main/docs/contract.md
 Evidence & open gates: https://github.com/Faisal-Fayaz/blackbox/blob/main/docs/evidence.md
 
-Honest caveats: it's currently `v1.0.0-rc.2` on npm `next` (`latest` is still `0.6.1`). Our 42-case frozen scorecard and 26-case expanded eval suite are both synthetic maintainer-authored suites — they do not establish general detection accuracy. Looking for 5 developers (Codex / Claude Code / MCP maintainers) to try the demo and contribute minimal synthetic cases.
+Honest caveats: CI is green 7/7 across Linux, macOS, and Windows (Node 22 and 24), plus the composite Action dogfood job. Our 42-case frozen scorecard and 26-case expanded eval suite are both synthetic maintainer-authored suites — they do not establish general detection accuracy. Looking for 5 developers (Codex / Claude Code / MCP maintainers) to try the demo, reproduce a failure in a pilot repo, and contribute minimal synthetic cases.
 
 ---
 
 ## X / Twitter
 
-Built **blackbox** `v1.0.0-rc.2` — a zero-dep local debugger that turns a coding agent's bad file edit into a regression test.
+Built **blackbox** `v1.0.0` — a zero-dep local debugger that turns a coding agent's bad file edit into a regression test.
 
 - Live demo: https://faisal-fayaz.github.io/blackbox/
-- `npx --yes --package=blackbox-agent@next -- blackbox demo --launch`
+- `npx --yes --package=blackbox-agent -- blackbox demo --launch`
 - Fails closed on missing snapshots/tool outcomes (`insufficient_evidence`)
 - `generate-check` -> plain-JSON guard verified against the original bug
 - `regress` -> runs changed code live against fixed stubs (offline, zero API keys)
@@ -64,4 +66,4 @@ Keep captions concise; avoid personal transcripts or machine paths.
 
 > Hey — I'm testing a small open-source local debugger for coding agents (Node 22+, zero deps, no account/API keys).
 > Could you open https://faisal-fayaz.github.io/blackbox/ without coaching and tell me how long it takes to answer: **"Which step changed the file, and how do you know?"**
-> If you're up for step 2, run `npx --yes --package=blackbox-agent@next -- blackbox demo --launch` or `open --latest codex --preview` on your own machine and send back whatever felt confusing (no transcripts needed).
+> If you're up for step 2, run `npx --yes --package=blackbox-agent -- blackbox demo --launch` or `open --latest codex --preview` on your own machine and send back whatever felt confusing (no transcripts needed).

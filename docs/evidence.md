@@ -1,4 +1,4 @@
-# Evidence and Evaluation Summary (`v1.0.0-rc.2`)
+# Evidence and Evaluation Summary (`v1.0.0`)
 
 Blackbox reports two **separate** suites:
 
@@ -23,13 +23,12 @@ node bin/blackbox.js eval-suite --format markdown
 node bin/blackbox.js scorecard --format markdown
 ```
 
-## Exclusions and remaining release gates
+## Verification status and remaining external gates
 
-Items below reflect exact verified status before declaring a final `1.0.0`:
+Items below reflect exact verified status for `1.0.0`:
 
 - [x] **Live synthetic demo:** deployed via GitHub Pages at [faisal-fayaz.github.io/blackbox](https://faisal-fayaz.github.io/blackbox/) (`run 51373144302`, HTTP `200`).
-- [x] **Node 22 & 24 verification (Linux & macOS):** all 5 jobs passed in hosted GitHub Actions on `8e53766` (`run 51761302595`: Ubuntu Node `22`/`24`, macOS Node `22`/`24`, and the composite `action` dogfood job).
-- [ ] **Windows OS matrix:** no Windows CI job has run yet.
+- [x] **Node 22 & 24 verification (Linux, macOS & Windows):** all 7 jobs passed in hosted GitHub Actions on `19dae67` (`run 53141847867`: Ubuntu Node `22`/`24`, macOS Node `22`/`24`, Windows Node `22`/`24`, and the composite `action` dogfood job).
 - [ ] **Independent cases:** add at least 5 independently authored external cases (currently 0).
 - [ ] **Browser QA script:** `scripts/test-report.mjs` passed earlier on Chrome `159.0.8154.58` (`10,000` events: `334 ms` generate, `231–366 ms` load, `22–36 ms` filter); keep `playwright-core` installed outside runtime dependencies when running it.
-- [ ] **External testers:** 5-user usability check and 2 independent pilot maintainers reproducing a failure and verifying a fix.
+- [ ] **External testers:** 5-user usability check and 2 independent pilot maintainers reproducing a failure and verifying a fix (0 outside pilots yet beyond maintainer `tooldrift` dogfood).

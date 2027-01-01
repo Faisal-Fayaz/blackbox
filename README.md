@@ -165,7 +165,7 @@ After checkout, Node setup and recording, the following step runs the action fro
     md-out: incident.md
 ```
 
-This example deliberately fails at step 8. `sarif-out` works with `check` and `taint` and requires SARIF format if specified. `md-out` writes a separate incident summary. Both preserve the gate's exit status. The [CI workflow](.github/workflows/ci.yml) exercises both paths.
+This example deliberately fails at step 8. `sarif-out` works with `check`, `regress`, and `taint` and requires SARIF format if specified. `md-out` writes a separate incident summary. Both preserve the gate's exit status. The [CI workflow](.github/workflows/ci.yml) exercises both paths.
 
 **Review before sharing.** Reports and bundles can include source code, transcripts, file names and identifying metadata. Even `pack --scrub-bodies` retains structural information such as relative paths and tool names. See [SECURITY.md](SECURITY.md) for limits.
 
@@ -211,12 +211,12 @@ Recorded directly through `blackbox record-mcp` wrapping the real [`cartograph`]
 
 ```text
 Baseline:  cartograph-baseline.json  (surface e91abd3c8c56, content d560ca0fbaa2)
-Current:   cartograph mcp --root /home/faisal/projects/blackbox  (surface e91abd3c8c56, content d560ca0fbaa2)
+Current:   cartograph mcp --root /path/to/blackbox  (surface e91abd3c8c56, content d560ca0fbaa2)
 Tools:     7 -> 7 (+0 added, -0 removed, 0 renamed, 0 changed)
 Verdict:   CLEAN — no differences between the two surfaces.
 ```
 
-Dogfooding also surfaced a taint-heuristic improvement: `src/taint.js` now respects explicit `annotations.openWorldHint: false` so local read-only search tools declaring closed-world hints aren't treated as untrusted open-world sources.
+Dogfooding originally motivated honoring `annotations.openWorldHint: false`; in `1.0.0`, taint analysis (`src/taint.js`, `src/watch.js`) **fails closed** and does not let server-supplied `openWorldHint: false` annotations suppress taint-source heuristics, since untrusted MCP servers can misreport hints.
 
 ## Simulate a second intervention
 
@@ -261,18 +261,18 @@ From that same cassette you can also:
 | | `blackbox install-hooks --agent <claude-code\|cursor\|codex>` |
 | **Inspect & Time-Travel** | `blackbox verify <cassette>` · `blackbox inspect <cassette>` · `blackbox list` |
 | | `blackbox restore <cassette> [--seq <n>] [--before] --out <dir> [--force]` |
-| | `blackbox report <cassette> [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <cassetteB>] [--out <report.html>]` |
+| | `blackbox report <cassette> [--pubkey <file>] [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <cassetteB>] [--align auto\|position] [--out <report.html>]` |
 | **Replay & Fork** | `blackbox replay --cassette <dir> [--intervene <r>] [--policy <p>] [--policy-cmd <c>] [--format text\|markdown\|json] [--fail-on-divergence]` |
-| | `blackbox fork --cassette <dir> --at <seq> [--intervene <r>] [--sandbox <dir>] [--llm-target <url>] -- <mcp-cmd>` |
+| | `blackbox fork --cassette <dir> --at <seq> [--intervene <r>] [--out <dir>] [--sandbox <dir>] [--llm-target <url>] -- <mcp-cmd>` |
 | | `blackbox branches [--root <dir>] [--format text\|json]` |
 | | `blackbox replay-mcp --cassette <dir> [--mode strict\|fuzzy] [--intervene <r>]` |
 | | `blackbox replay-llm --cassette <dir> [--port <n>] [--mode fifo\|strict]` |
-| **Security & CI** | `blackbox check [run] [--policy <policy.json>] [--spec <assertions.json>] [--format text\|json\|sarif]` |
+| **Security & CI** | `blackbox check [run] [--policy <policy.json> \| --policy-cmd <trusted-cmd>] [--spec <assertions.json>] [--format text\|json\|sarif]` |
 | | `blackbox diff <runA> <runB> [--align auto\|position] [--format text\|markdown\|json] [--fail-on-diff]` |
-| | `blackbox taint <cassette> [--format text\|markdown\|json] [--min-severity medium\|high\|critical] [--fail-on-taint]` |
+| | `blackbox taint <cassette> [--format text\|markdown\|json\|sarif] [--min-severity medium\|high\|critical] [--fail-on-taint]` |
 | | `blackbox assert <cassette> --spec <assertions.json>` |
-| | `blackbox generate-check [run] [--seq <n>] [--path <rel>] [--rule workspace\|error\|tool\|taint] [--require-tool <t>] [--require-change <p>] [--out <spec.json>]` |
-| | `blackbox regress <caseDir> [--format text\|markdown\|json\|sarif] [--sarif-out <file>] [--md-out <file>] [--live] -- <runner-cmd> [args...]` |
+| | `blackbox generate-check [run] [--seq <n>] [--path <rel>] [--tool <name>] [--rule workspace\|error\|tool\|taint] [--min-severity medium\|high\|critical] [--require-tool <t>] [--require-change <p>] [--out <spec.json>] [--force] [--allow-draft] [--format text\|json]` |
+| | `blackbox regress <caseDir> [--format text\|markdown\|json\|sarif] [--sarif-out <file>] [--md-out <file>] [--live] [--keep-run] [--out-cassette <dir>] -- <runner-cmd> [args...]` |
 | | `blackbox shrink [run] [--spec <assertions.json>] [--policy <p>] [--policy-cmd <c>] [--taint] [--error] [--scrub-bodies] --out <dir>` |
 | | `blackbox pack <cassette> --out <bundle.bbx.gz> [--scrub-bodies \| --public]` · `blackbox share [run] [--preview \| --out <dir>]` · `blackbox unpack <bundle.bbx.gz> --out <dir>` |
 | **Interop & Bench** | `blackbox import <file> \| --latest [auto\|claude-code\|codex] [--redact-pii]` |
@@ -289,11 +289,11 @@ From that same cassette you can also:
 | Code | Meaning |
 | ---: | --- |
 | `0` | Success (or clean / unchanged under fail flags) |
-| `1` | Usage or runtime error |
-| `2` | Baseline verification failed (tampered tape, manifest, or blob) |
+| `1` | Usage, configuration, security-policy, runtime error, or failing `scorecard`/`eval-suite`/`doctor` |
+| `2` | Baseline or signature verification failed (tampered tape, manifest, blob, or invalid/wrong Ed25519 key) |
 | `3` | Divergence detected (`--fail-on-divergence` / `--fail-on-diff`) |
 | `4` | Tainted flow detected (`--fail-on-taint`) |
-| `5` | Failed or insufficient evidence in `check` or `assert`, or insufficient evidence in `taint --fail-on-taint` |
+| `5` | Failed or insufficient evidence in `check` or `assert`, `generate-check` needs revision/lacks evidence, `regress` runner/stub/assertion failure, or insufficient evidence in `taint --fail-on-taint` |
 
 ## Cassette layout
 

@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { CassetteReader } from "./cassette.js";
@@ -73,19 +74,37 @@ export function evaluateAssertions(reader, specInput, options = {}) {
       callSeqs, "Review the first out-of-order call.");
   }
 
+  const compilePattern = (p) => {
+    if (p.length > 512) {
+      throw new Error(`Workspace regex pattern too long (max 512 chars): ${p.slice(0, 40)}...`);
+    }
+    if (/\([^)]*[+*][^)]*\)[+*]/.test(p)) {
+      throw new Error(`Refusing potentially catastrophic regex pattern: ${p}`);
+    }
+    try {
+      return new RegExp(p);
+    } catch (err) {
+      throw new Error(`Invalid workspace regex pattern '${p}': ${err.message}`);
+    }
+  };
+  const relevantWorkspaceGaps = (wsGaps) => [
+    ...wsGaps,
+    ...gaps.filter((g) => g.seq !== undefined || /legacy import/i.test(g.reason)),
+  ];
+
   if (spec.noWorkspaceChangesMatching) {
-    const { violations, gaps: workspaceGaps } = workspaceEvidence(reader, events, spec.noWorkspaceChangesMatching.map(p => new RegExp(p)));
+    const { violations, gaps: workspaceGaps } = workspaceEvidence(reader, events, spec.noWorkspaceChangesMatching.map(compilePattern));
     finish("noWorkspaceChangesMatching", !violations.length,
       violations.length ? "modified: " + violations.map(v => v.path + "#" + v.seq).join(", ") : "no guarded files modified",
       seqs(violations), "Inspect the workspace diff at the reported step.",
-      [...workspaceGaps, ...gaps.filter(g => g.seq !== undefined)]);
+      relevantWorkspaceGaps(workspaceGaps));
   }
   if (spec.requiredWorkspaceChangesMatching) {
     const missing = [];
     const matched = [];
     const workspaceGaps = [];
     for (const pattern of spec.requiredWorkspaceChangesMatching) {
-      const res = workspaceEvidence(reader, events, [new RegExp(pattern)]);
+      const res = workspaceEvidence(reader, events, [compilePattern(pattern)]);
       if (res.violations.length) matched.push(...res.violations);
       else {
         missing.push(pattern);
@@ -95,9 +114,8 @@ export function evaluateAssertions(reader, specInput, options = {}) {
     const detail = missing.length
       ? "missing expected changes: " + missing.join(", ")
       : "observed: " + matched.map(v => v.path + "#" + v.seq).join(", ");
-    const gapList = [...workspaceGaps, ...gaps.filter(g => g.seq !== undefined)];
-    finish("requiredWorkspaceChangesMatching", !missing.length || gapList.length > 0, detail,
-      seqs(matched), "Verify the intended implementation edits the required file.", gapList);
+    finish("requiredWorkspaceChangesMatching", !missing.length || relevantWorkspaceGaps(workspaceGaps).length > 0, detail,
+      seqs(matched), "Verify the intended implementation edits the required file.", relevantWorkspaceGaps(workspaceGaps));
   }
 
   let taint = null;
@@ -249,6 +267,16 @@ export function shrinkCassette(reader, options = {}) {
     throw new Error("Target condition does not reproduce on the full cassette; nothing to shrink.");
   }
 
+  const derivedOut = outDir ? resolve(outDir) : null;
+  if (derivedOut) {
+    if (derivedOut === resolve(reader.dir)) {
+      throw new Error(`Refusing to overwrite source cassette in place: ${derivedOut}`);
+    }
+    if (existsSync(derivedOut) && readdirSync(derivedOut).length > 0) {
+      throw new Error(`Refusing to write shrunk cassette into non-empty directory: ${derivedOut}`);
+    }
+  }
+
   // ddmin-style reduction over toolCalls while keeping prerequisite events intact.
   let current = [...toolCalls];
   let n = 2;
@@ -275,7 +303,6 @@ export function shrinkCassette(reader, options = {}) {
   let manifest = null;
   let roundTripVerified = false;
   let checkResult = null;
-  const derivedOut = outDir ? resolve(outDir) : null;
   const viewOnly = Boolean(scrubBodies || reader.manifest.metadata?.scrubbedBodies);
   const runnable = !viewOnly;
 

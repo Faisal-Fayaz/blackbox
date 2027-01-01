@@ -120,6 +120,7 @@ export function investigate(reader, options = {}) {
   }
   for (const f of taint?.findings ?? []) {
     observe("taint", f.sinkSeq, f.summary, { ruleId: "blackbox/" + (f.owasp?.[0] ?? "taint"),
+      severity: f.severity ?? null,
       basis: "inferred", seqs: [...new Set([f.sourceSeq, f.viaLlmSeq, f.sinkSeq].filter(Number.isInteger))] });
   }
   observations.sort((a, b) => a.seq - b.seq);

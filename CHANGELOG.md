@@ -2,6 +2,14 @@
 
 All notable changes to `blackbox` are documented here.
 
+## 1.0.0 — 2027-01-01
+
+- **First stable `1.0.0` release:** consolidates the `0.7.0`–`0.10.0` and `1.0.0-rc.1`/`rc.2` feature set behind the public contract in [docs/contract.md](docs/contract.md), JSON Schemas in `docs/schemas/`, and the frozen `v0.6.1` compatibility fixture (`fixtures/compat/v0.6.1/cassette`). Experimental commands remain explicitly labeled (`fork` live handoff, `watch`, `record-mcp-http`).
+- **Full cross-platform CI green:** 7/7 hosted GitHub Actions jobs pass on `19dae67` (`run 53141847867`: Ubuntu, macOS, and Windows on Node `22` and Node `24`, plus the composite `action` dogfood job), incorporating Windows portability fixes (`fb90b75`, `cd1014b`, `19dae67`), `.github/ISSUE_TEMPLATE/*`, and `CONTRIBUTING.md`.
+- **Packaging fix & expanded tarball checks:** bundled `fixtures/compat/v0.6.1/cassette/` and `fixtures/cases/retry-auth-guard/` in `package.json` `files` so `blackbox eval-suite` passes from the published npm package (previously 20/26, exit `1`), and expanded `scripts/test-package.mjs` to smoke-test `scorecard`, `eval-suite`, `generate-check`, `shrink`, `share`, and `regress`.
+- **Pre-1.0.0 audit hardening:** addressed security, integrity, redaction, regression-runner, CLI/exit-code, transcript/format, schema, `action.yml`, and documentation findings across the codebase; see [docs/evidence.md](docs/evidence.md) for current verification status and remaining open external gates.
+- **Intentional hardening changes (security/UX):** server-supplied `annotations.openWorldHint: false` no longer suppresses `sourceRe` taint heuristics (`src/taint.js`, `src/watch.js`); recorded `sessionId` / `mcp-session-id` values are deterministically redacted on disk (`src/redact.js`); regression `case.json` `env` is restricted to safe allowlisted variables (`TZ`, `LANG`, `LC_ALL`, `LC_CTYPE`, `NO_COLOR`, `CI`); `open --latest` no longer falls back to an unrelated single-project transcript when `cwd` does not match; and `signature.json` v2 binds a canonical `manifestHash` alongside `runId`, `rootHash`, and `eventCount` (legacy v1 signatures remain verifiable).
+
 ## 1.0.0-rc.2 — 2026-12-25
 
 - **macOS compatibility fixes (from `87e585e`):** canonicalized `cwd`, `--project`, and recorded session `project` paths via `realpathSync` in `src/formats.js` (handling macOS `/var` → `/private/var` symlinks), replaced Bash 4+ `mapfile` with a portable `while IFS= read -r -d ''` loop in `action.yml` (macOS Bash 3.2), and isolated `TMPDIR` in `test/phase4-regression.test.js` so parallel `eval-suite` runs do not race temp cleanup assertions.
@@ -15,27 +23,27 @@ All notable changes to `blackbox` are documented here.
 - Added a separate **26-case** evaluation suite (`src/eval-suite.js`, `blackbox eval-suite`, `npm run eval-suite`) and methodology/exclusions summary ([docs/evidence.md](docs/evidence.md)) while keeping the original 42-case scorecard (`src/scorecard.js`) completely frozen. All 26 cases are explicitly labeled synthetic maintainer-authored cases and do not claim general detection accuracy.
 - Release candidate status keeps unverified gates (Node 22, macOS/Windows CI, hosted GitHub CI, 5+ independently authored cases, and external tester/maintainer pilots) explicitly open in `docs/evidence.md`.
 
-## 0.10.0 — Unreleased
+## 0.10.0 — Included in 1.0.0
 
 - Added allowlist-based public incident exports (`src/public-export.js`, `blackbox share`, and `blackbox pack --public`). `share --preview` lists all paths, labels, working directories, commands, source IDs, tool names, policy rules, URLs, string snippets, attachments, and metadata keys before writing anything. Default public exports emit a freshly hash-chained bundle (`bundle.bbx.gz`), HTML report, Markdown summary, and SARIF report containing only allowlisted structural fields and deterministic placeholders (`tool_1`, `file_1`, `rule_1`), labeled view-only and never uploaded automatically. Explicit opt-in flags (`--allow-tool`, `--allow-path`, `--allow-rule`, `--allow-label`) warn on every retained identifier.
 - Guarded `renderHtmlReport` (`src/report.js`) so in-memory readers never read an ambient `signature.json` from the current working directory.
 - Upgraded `writeDerivedCassette` (`src/bundle.js`) and `shrinkCassette` (`src/assert-shrink.js`) to support `--spec`, copy referenced snapshot/delta/payload blobs recursively, remap `parentSeq`/`causedByLlmSeq`, preserve prerequisite lifecycle and snapshot events, record distinct derived provenance, and run a separate on-disk round-trip verification check confirming the same failing assertions still fail (not `insufficient_evidence`). Added `--scrub-bodies` and `--format json` to `shrink`, marking scrubbed exports as `viewOnly: true` / `runnable: false`.
 
-## 0.9.0 — Unreleased
+## 0.9.0 — Included in 1.0.0
 
 - Added `requiredWorkspaceChangesMatching` to assertion specs (`src/check-inputs.js`, `src/assert-shrink.js`) so negative file guards can be paired with positive proof that an intended fix actually modified the expected file.
 - Added `blackbox generate-check` (`src/check-gen.js`) to propose the narrowest plain-JSON assertion spec from a recorded event or file diff, warn on negative-only guards, reject secret-like values and executable commands, and verify that the guard actually fails on the original recording (returning `insufficient_evidence` or `needs_revision` with exit code `5` instead of saving a misleading check).
 - Added `blackbox regress <caseDir> -- <runner>` (`src/regression.js`) with a strict `schemaVersion: 1` case format (`case.json`, `workspace/`, `stubs.json`, `requests.json`, `assertions.json`). Case files cannot select executables or escape the case directory; offline mode uses fixed stub fixtures and strips ambient credential env vars while executing live/writer tools against a fresh temporary workspace copy. Results distinguish fresh regression runs (`executionMode: "regression"`, `executedFresh: true`) from static audits across text, JSON, Markdown job summaries, and SARIF, and clean up temporary sandboxes and cassettes by default.
 - Added the dogfood fixture case at `fixtures/cases/retry-auth-guard/` (proving `broken -> fixed -> broken` and `noop -> fail` without API keys), extended `action.yml` with `mode: regress` (`case`, `runner`, JSON-array `runner-args`), added dogfood steps to `.github/workflows/ci.yml`, and added a copyable pinned-SHA workflow template at `docs/regression-ci.yml`.
 
-## 0.8.0 — Unreleased
+## 0.8.0 — Included in 1.0.0
 
 - Added shared read-only investigation model (`src/investigation.js`) consumed consistently across CLI text/JSON, Markdown summaries, CI SARIF properties, and HTML reports, with explicit `recorded`, `inferred`, and `simulated` basis labels, rule IDs, event references, coverage gaps, and suggested next checks.
 - Redesigned the self-contained offline HTML report (`src/report-view/`) with summary-first layout, turn-grouped timeline, pagination (up to 80 rendered rows for large runs), search and status filters, jump controls, keyboard navigation, `#event-N` permalinks, lazy raw JSON expansion, branch comparison modal, run details modal, and copy-only suggested check previews.
 - Upgraded `diff` (`src/alignment.js`, `src/replay-engine.js`) with unique shared-ID matching and bounded-window normalized-input alignment (`--align auto`, default) so an inserted retry appears as one addition and parallel calls stay paired when results return out of order. Repeated ambiguous inputs are labeled explicitly; `--align position` keeps legacy positional comparison.
 - Kept Playwright outside runtime dependencies via optional browser QA (`scripts/test-report.mjs`). On a synthetic 10,000-event report (Node `v24.22.0`, Chrome `159.0.8154.58`, Ryzen 7 4800H): `7,278,047` bytes, `334 ms` generate, `231–366 ms` initial load, and `22–36 ms` filter interactions.
 
-## 0.7.0 — Unreleased
+## 0.7.0 — Included in 1.0.0
 
 - Added `blackbox demo [--launch]` with a bundled local MCP server, disposable workspace, observed auth diff, simulated denial and offline HTML report. The demo leaves real recordings untouched. `npm run demo:fixtures` now creates the fixed source fixture and refuses to replace it.
 - Added `open --latest codex|claude-code`, explicit JSONL paths, `--preview` and `--project`. The CLI favors the current project and requires an explicit choice when candidates are ambiguous.

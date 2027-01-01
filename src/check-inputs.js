@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 import { loadPolicy } from "./interop.js";
 import { classifyJsonFile } from "./resolve-run.js";
@@ -23,8 +23,32 @@ const validators = {
   severity: value => ["medium", "high", "critical"].includes(value),
 };
 
+function resolveJailedFile(rawRel, baseDir, baseJail, label) {
+  const normalized = rawRel.replaceAll("\\", "/");
+  if (isAbsolute(rawRel) || /^[A-Za-z]:/.test(normalized) || normalized.startsWith("//") || normalized.split("/").includes("..")) {
+    throw new Error(`${label} must stay inside the allowed directory: ${rawRel}`);
+  }
+  const jailReal = realpathSync(baseJail);
+  const full = resolve(baseDir, rawRel);
+  if (existsSync(full)) {
+    if (lstatSync(full).isSymbolicLink()) {
+      throw new Error(`Symlinks are not allowed for ${label}: ${rawRel}`);
+    }
+    const targetReal = realpathSync(full);
+    const sep = process.platform === "win32" ? "\\" : "/";
+    const a = process.platform === "win32" ? jailReal.toLowerCase() : jailReal;
+    const b = process.platform === "win32" ? targetReal.toLowerCase() : targetReal;
+    const prefix = a.endsWith(sep) ? a : a + sep;
+    if (b !== a && !b.startsWith(prefix)) {
+      throw new Error(`${label} escapes the allowed directory: ${rawRel}`);
+    }
+    return targetReal;
+  }
+  return full;
+}
+
 // Only an explicit CLI option or a trusted programmatic caller can request a command.
-export function resolveAssertions(input, { policyPath, policyCmd, check = false } = {}) {
+export function resolveAssertions(input, { policyPath, policyCmd, check = false, baseJail = null } = {}) {
   const file = typeof input === "string" ? resolve(input) : null;
   const raw = file ? JSON.parse(readFileSync(file, "utf8")) : input;
   if (!isObject(raw)) throw new Error("Expected an assertion spec object.");
@@ -40,7 +64,11 @@ export function resolveAssertions(input, { policyPath, policyCmd, check = false 
   const spec = { ...raw, verifyIntegrity: true };
   if (check) spec.noTaint = true;
   if (policyCmd) spec.policyCmd = policyCmd;
-  const path = policyPath ?? (raw.policyPath && resolve(file ? dirname(file) : process.cwd(), raw.policyPath));
+  const baseDir = file ? dirname(file) : process.cwd();
+  const resolvedFromSpec = raw.policyPath
+    ? (baseJail ? resolveJailedFile(raw.policyPath, baseDir, baseJail, "policyPath") : resolve(baseDir, raw.policyPath))
+    : null;
+  const path = policyPath ?? resolvedFromSpec;
   if (path || raw.policy) spec.policy = loadPolicy(path ?? raw.policy);
   return spec;
 }

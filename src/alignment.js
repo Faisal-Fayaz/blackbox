@@ -6,8 +6,6 @@ const WINDOW = 32;
 
 export function comparisonStream(reader, positional) {
   const events = reader.readEvents();
-  if (positional) return events.filter(ev => CAUSAL.has(ev.kind));
-  const { calls } = toolEvidence(reader, events);
   const { spans } = workspaceEvidence(reader, events, [/.*/]);
   const changes = new Map();
   for (const span of spans) {
@@ -15,6 +13,15 @@ export function comparisonStream(reader, positional) {
     files.push(...span.changes);
     changes.set(span.seq, files);
   }
+  if (positional) {
+    return events
+      .filter(ev => CAUSAL.has(ev.kind) || changes.has(ev.seq))
+      .map(ev => {
+        const files = changes.get(ev.seq) ?? ev.workspaceDelta?.changes;
+        return files?.length ? { ...ev, fileChanges: files } : ev;
+      });
+  }
+  const { calls } = toolEvidence(reader, events);
   const stream = events.filter(e => e.kind !== "mcp.tool_call" && (CAUSAL.has(e.kind) || changes.has(e.seq)));
   for (const ev of calls) {
     stream.push(ev.kind === "mcp.tool_call.request"

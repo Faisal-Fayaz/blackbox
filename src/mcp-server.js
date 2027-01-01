@@ -1,4 +1,5 @@
-import { join, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 
 import { CassetteReader, listCassettes } from "./cassette.js";
@@ -145,18 +146,46 @@ export const BLACKBOX_MCP_TOOLS = [
   },
 ];
 
+function safeBoundedInt(value, defaultValue, min, max, label) {
+  if (value === undefined || value === null) return defaultValue;
+  const num = Number(value);
+  if (!Number.isSafeInteger(num)) {
+    throw new Error(`Invalid ${label}: expected an integer.`);
+  }
+  return Math.min(max, Math.max(min, num));
+}
+
+function requireVerifiedReader(rootDir, runRef) {
+  const reader = resolveJailedRun(rootDir, runRef);
+  const verify = reader.verify();
+  if (!verify.ok) {
+    throw new Error(`Cassette verification failed: ${verify.errors.join("; ")}`);
+  }
+  return { reader, verify };
+}
+
 function resolveJailedRun(rootDir, runRef) {
-  const root = resolve(rootDir);
-  const target = resolve(join(root, String(runRef ?? "")));
-  if (target !== root && !target.startsWith(root + sep)) {
+  const raw = String(runRef ?? "");
+  if (!raw || isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) {
     throw new Error(`Run path escapes configured root: ${runRef}`);
   }
-  return new CassetteReader(target);
+  const root = resolve(rootDir);
+  const target = resolve(join(root, raw));
+  const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+  if (norm(target) !== norm(root) && !norm(target).startsWith(norm(root + sep))) {
+    throw new Error(`Run path escapes configured root: ${runRef}`);
+  }
+  const rootReal = realpathSync(root);
+  const targetReal = realpathSync(target);
+  if (norm(targetReal) !== norm(rootReal) && !norm(targetReal).startsWith(norm(rootReal + sep))) {
+    throw new Error(`Run path escapes configured root: ${runRef}`);
+  }
+  return new CassetteReader(targetReal);
 }
 
 export function dispatchBlackboxTool(rootDir, name, args = {}) {
   if (name === "list_runs") {
-    const limit = Math.min(100, Math.max(1, Number(args.limit ?? 25)));
+    const limit = safeBoundedInt(args.limit, 25, 1, 100, "limit");
     const runs = listCassettes(rootDir).slice(0, limit).map((r) => ({
       runId: r.manifest.runId,
       mode: r.manifest.mode,
@@ -172,7 +201,7 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
   if (name === "inspect_run") {
     const reader = resolveJailedRun(rootDir, args.run);
     const verify = reader.verify();
-    const maxEvents = Math.min(200, Math.max(1, Number(args.max_events ?? 60)));
+    const maxEvents = safeBoundedInt(args.max_events, 60, 1, 200, "max_events");
     const events = reader.readEvents().slice(0, maxEvents).map((ev) => ({
       seq: ev.seq,
       kind: ev.kind,
@@ -196,8 +225,8 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
   }
 
   if (name === "search_events") {
-    const reader = resolveJailedRun(rootDir, args.run);
-    const limit = Math.min(100, Math.max(1, Number(args.limit ?? 25)));
+    const { reader } = requireVerifiedReader(rootDir, args.run);
+    const limit = safeBoundedInt(args.limit, 25, 1, 100, "limit");
     const q = args.query ? String(args.query).toLowerCase() : null;
     const matches = [];
     for (const ev of reader.readEvents()) {
@@ -223,10 +252,14 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
   }
 
   if (name === "get_event") {
-    const reader = resolveJailedRun(rootDir, args.run);
-    const ev = reader.readEvents().find((e) => e.seq === Number(args.seq));
+    const { reader } = requireVerifiedReader(rootDir, args.run);
+    const seq = Number(args.seq);
+    if (!Number.isSafeInteger(seq) || seq < 0) {
+      throw new Error(`Invalid seq: ${args.seq}`);
+    }
+    const ev = reader.readEvents().find((e) => e.seq === seq);
     if (!ev) throw new Error(`Event seq=${args.seq} not found in ${args.run}`);
-    const maxChars = Math.min(20000, Math.max(128, Number(args.max_chars ?? 4000)));
+    const maxChars = safeBoundedInt(args.max_chars, 4000, 128, 20000, "max_chars");
     const payload = ev.payload !== undefined || ev.payloadRef ? reader.resolvePayload(ev) : null;
     const serialized = payload !== null ? JSON.stringify(payload) : null;
     return {
@@ -286,19 +319,19 @@ export function dispatchBlackboxTool(rootDir, name, args = {}) {
   }
 
   if (name === "rug_pulls") {
-    const reader = resolveJailedRun(rootDir, args.run);
+    const { reader } = requireVerifiedReader(rootDir, args.run);
     const findings = detectRugPulls(reader);
     return { runId: reader.manifest.runId, count: findings.length, findings };
   }
 
   if (name === "cost_summary") {
-    const reader = resolveJailedRun(rootDir, args.run);
+    const { reader } = requireVerifiedReader(rootDir, args.run);
     return { runId: reader.manifest.runId, ...estimateRunCost(reader) };
   }
 
   if (name === "incident_markdown") {
     const reader = resolveJailedRun(rootDir, args.run);
-    const maxChars = Math.min(32000, Math.max(256, Number(args.max_chars ?? 8000)));
+    const maxChars = safeBoundedInt(args.max_chars, 8000, 256, 32000, "max_chars");
     const md = formatIncidentMarkdown(reader);
     return {
       runId: reader.manifest.runId,
@@ -335,7 +368,7 @@ export async function runBlackboxMcpServer(options = {}) {
         writeMsg({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         return;
       }
-      if (msg.id === undefined) return;
+      if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.id === undefined) return;
 
       if (msg.method === "initialize") {
         writeMsg({

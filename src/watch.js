@@ -203,7 +203,7 @@ function recordSourceTokens(ev, payload, sources) {
   const tool = String(ev.tool ?? "");
   const isSource =
     ev.annotations?.openWorldHint === true ||
-    (ev.annotations?.openWorldHint !== false && SOURCE_RE.test(tool));
+    SOURCE_RE.test(tool);
   if (!isSource || !payload) return;
   const raw = flatten(payload.result ?? payload.error ?? {});
   if (!raw) return;

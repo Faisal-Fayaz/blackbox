@@ -1,4 +1,4 @@
-# Blackbox Public Contract (`v1.0.0-rc.2`)
+# Blackbox Public Contract (`v1.0.0`)
 
 This document defines the supported interfaces, formats, exit codes, compatibility guarantees, experimental boundaries, upgrade notes, and data-retention guidance for `blackbox-agent`.
 
@@ -6,21 +6,21 @@ This document defines the supported interfaces, formats, exit codes, compatibili
 
 | Dimension | Status | Notes |
 | --- | --- | --- |
-| Node.js | `>= 22` | Zero runtime dependencies. Verified in hosted CI on Linux and macOS for both Node `22` and Node `24` (`8e53766`, run `51761302595`). |
-| Linux | Supported | Primary development platform; Ubuntu Node `22`, Node `24`, and `action` dogfood jobs pass in CI. |
-| macOS | Supported | Verified in hosted CI on both Node `22` and Node `24` (`8e53766`, run `51761302595`). |
-| Windows | Unverified | Launcher fallback (`explorer.exe`) exists; add and pass Windows CI before claiming parity. |
+| Node.js | `>= 22` | Zero runtime dependencies. Verified 7/7 in hosted CI on Linux, macOS, and Windows for both Node `22` and Node `24` (`19dae67`, run `53141847867`). |
+| Linux | Supported | Primary development platform; Ubuntu Node `22`, Node `24`, and `action` dogfood jobs pass in CI (`19dae67`, run `53141847867`). |
+| macOS | Supported | Verified in hosted CI on both Node `22` and Node `24` (`19dae67`, run `53141847867`). |
+| Windows | Supported | Verified in hosted CI on both Node `22` and Node `24` (`19dae67`, run `53141847867`). |
 | Compatibility baseline | `v0.6.1` (`daece52`) | Frozen fixture at [`fixtures/compat/v0.6.1/cassette`](../fixtures/compat/v0.6.1/cassette). |
 
 ## Stability Labels
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| `demo`, `open`, `show`, `ls`, `verify`, `inspect`, `restore` | Stable candidate | Core local inspection and verification commands. |
-| `check`, `assert`, `generate-check`, `regress`, `taint`, `diff`, `shrink` | Stable candidate | Mandatory integrity, `insufficient_evidence` fail-closed semantics, and `--align auto\|position`. |
-| `pack`, `unpack`, `share`, `keygen`, `sign` | Stable candidate | `share` and `pack --public` emit view-only allowlist exports; `pack --scrub-bodies` retains structural metadata. |
-| `import` (`codex`, `claude-code`, `atif`, `toolwall`) | Stable candidate | Re-import original transcripts to gain `tracksIncompleteCalls` coverage. |
-| `export` (`atif`, `otel`, `evals`, `md`, `tooldrift`, `toolwall`), `bench`, `mcp`, `scorecard`, `eval-suite` | Stable candidate | Read-only export/audit surfaces. |
+| `demo`, `open`, `show`, `ls`, `verify`, `inspect`, `restore` | Stable | Core local inspection and verification commands. |
+| `check`, `assert`, `generate-check`, `regress`, `taint`, `diff`, `shrink` | Stable | Mandatory integrity, `insufficient_evidence` fail-closed semantics, and `--align auto\|position`. |
+| `pack`, `unpack`, `share`, `keygen`, `sign` | Stable | `share` and `pack --public` emit view-only allowlist exports; `pack --scrub-bodies` retains structural metadata. |
+| `import` (`codex`, `claude-code`, `atif`, `toolwall`) | Stable | Re-import original transcripts to gain `tracksIncompleteCalls` coverage. |
+| `export` (`atif`, `otel`, `evals`, `md`, `tooldrift`, `toolwall`), `bench`, `mcp`, `scorecard`, `eval-suite` | Stable | Read-only export/audit surfaces. |
 | `fork` (live handoff) | **Experimental** | Restores a working directory copy only; no OS-level process/network isolation. Behavior varies by client/server. |
 | `watch` | **Experimental** | Best-effort live file tailing; final checks should run on finalized cassettes. |
 | `record-mcp-http` | **Experimental** | Streamable HTTP/SSE proxy; transport quirks vary by MCP server implementation. |
@@ -83,7 +83,7 @@ blackbox share <run> --out ./public-report
 blackbox shrink <run> --spec guard.json --out ./shrunk-run
 ```
 
-## Upgrade Notes (`v0.6.1` -> `v1.0.0-rc.2`)
+## Upgrade Notes (`v0.6.1` -> `v1.0.0`)
 
 - **Combined `check` flags:** `--policy` and `--spec` are now both enforced; passing a green `--spec` can no longer silence a denied policy.
 - **`insufficient_evidence` fails closed:** required checks without complete snapshots, tool outcomes, or transcript completion tracking exit `5` instead of passing. Re-import older Codex and Claude Code JSONL transcripts to gain `tracksIncompleteCalls`.

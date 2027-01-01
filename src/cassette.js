@@ -1,13 +1,15 @@
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 
 import { canonicalJson, sha256, sha256Json } from "./canonical.js";
@@ -221,7 +223,11 @@ export class CassetteReader {
     if (!existsSync(this.manifestPath)) {
       throw new Error(`Not a blackbox cassette (missing manifest.json): ${this.dir}`);
     }
-    this.manifest = JSON.parse(readFileSync(this.manifestPath, "utf8"));
+    const parsedManifest = JSON.parse(readFileSync(this.manifestPath, "utf8"));
+    if (!parsedManifest || typeof parsedManifest !== "object" || Array.isArray(parsedManifest)) {
+      throw new Error(`Invalid manifest.json in cassette ${this.dir}: expected a JSON object`);
+    }
+    this.manifest = parsedManifest;
   }
 
   readEvents() {
@@ -293,6 +299,10 @@ export class CassetteReader {
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
+      if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
+        errors.push(`Event ${i}: expected a JSON object`);
+        continue;
+      }
       if (ev.seq !== i) {
         errors.push(`Event ${i}: expected seq=${i}, got seq=${ev.seq}`);
       }
@@ -310,11 +320,19 @@ export class CassetteReader {
       }
       expectedPrev = hash ?? computed;
 
-      for (const ref of collectBlobRefs(ev)) {
+      const queue = collectBlobRefs(ev);
+      while (queue.length > 0) {
+        const ref = queue.pop();
         if (checkedBlobs.has(ref)) continue;
         checkedBlobs.add(ref);
         try {
-          this.readBlobBytes(ref);
+          const buf = this.readBlobBytes(ref);
+          const nested = tryParseJsonContainer(buf);
+          if (nested !== null) {
+            for (const nestedRef of collectBlobRefs(nested)) {
+              if (!checkedBlobs.has(nestedRef)) queue.push(nestedRef);
+            }
+          }
         } catch (err) {
           errors.push(`Event ${i}: ${err.message}`);
         }
@@ -390,14 +408,36 @@ function collectBlobRefs(value, out = []) {
   return out;
 }
 
+function tryParseJsonContainer(buf) {
+  let i = 0;
+  while (i < buf.length && (buf[i] === 0x20 || buf[i] === 0x09 || buf[i] === 0x0a || buf[i] === 0x0d)) {
+    i++;
+  }
+  if (i >= buf.length || (buf[i] !== 0x7b && buf[i] !== 0x5b)) return null;
+  try {
+    return JSON.parse(buf.toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
 export function listCassettes(rootDir) {
   const resolved = resolve(rootDir);
   if (!existsSync(resolved)) return [];
+  const rootReal = realpathSync(resolved);
+  const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
   const entries = readdirSync(resolved);
   const runs = [];
   for (const name of entries) {
     const dir = join(resolved, name);
     try {
+      const lst = lstatSync(dir);
+      if (lst.isSymbolicLink()) {
+        const real = realpathSync(dir);
+        if (norm(real) !== norm(rootReal) && !norm(real).startsWith(norm(rootReal + sep))) {
+          continue;
+        }
+      }
       if (!statSync(dir).isDirectory()) continue;
       if (!existsSync(join(dir, "manifest.json"))) continue;
       const reader = new CassetteReader(dir);

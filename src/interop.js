@@ -123,11 +123,36 @@ export function loadPolicy(policyOrPath) {
   for (const key of ["policyCmd", "policyPath", "policy", "interventions", "noErrors", "noTaint", "requiredTools", "forbiddenTools", "maxToolCalls", "expectedToolOrder", "noWorkspaceChangesMatching"]) {
     if (Object.hasOwn(policy, key)) throw new Error("Unexpected policy field " + key + ". Keep policies and assertions in separate files.");
   }
+  const validCondKeys = new Set(["exists", "equals", "regex", "contains"]);
   for (const [i, rule] of policy.rules.entries()) {
     if (!object(rule) || !effects.includes(rule.effect) ||
         (rule.argMatch !== undefined && !object(rule.argMatch)) ||
         (rule.annotationMatch !== undefined && !object(rule.annotationMatch))) {
       throw new Error("Invalid policy rule at index " + i + ". Check effect and match fields.");
+    }
+    if (rule.argMatch) {
+      for (const [dotPath, cond] of Object.entries(rule.argMatch)) {
+        if (object(cond)) {
+          const keys = Object.keys(cond);
+          if (keys.length === 0) {
+            throw new Error(`Invalid empty argMatch condition for '${dotPath}' in policy rule ${i}.`);
+          }
+          for (const key of keys) {
+            if (key === "flags") {
+              if (!Object.hasOwn(cond, "regex")) {
+                throw new Error(`Invalid argMatch key 'flags' without 'regex' for '${dotPath}' in policy rule ${i}.`);
+              }
+              continue;
+            }
+            if (!validCondKeys.has(key)) {
+              throw new Error(`Unknown argMatch condition key '${key}' for '${dotPath}' in policy rule ${i}.`);
+            }
+          }
+          if (cond.regex !== undefined) {
+            new RegExp(cond.regex, cond.flags ?? "i");
+          }
+        }
+      }
     }
   }
   return policy;
@@ -288,42 +313,54 @@ function matchesPattern(value, pattern) {
     const re = new RegExp(str.slice(1, last), str.slice(last + 1));
     return re.test(value);
   }
+  if (str.includes("|")) {
+    return str.split("|").some((part) => matchesPattern(value, part.trim()));
+  }
   if (str.includes("*")) {
     const escaped = str.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
     return new RegExp(`^${escaped}$`).test(value);
   }
-  if (str.includes("|")) {
-    return str.split("|").some((part) => matchesPattern(value, part.trim()));
-  }
   return value === str;
+}
+
+function conditionText(value) {
+  return value !== null && typeof value === "object" ? canonicalJson(value) : String(value);
 }
 
 function matchesCondition(value, cond) {
   if (cond === null || typeof cond !== "object" || Array.isArray(cond)) {
     if (value === undefined) return false;
     if (typeof cond === "string") {
+      const text = conditionText(value);
       try {
-        return new RegExp(cond, "i").test(String(value));
+        return new RegExp(cond, "i").test(text);
       } catch {
-        return String(value).includes(cond);
+        return text.includes(cond);
       }
     }
     return value === cond;
   }
+  let checked = 0;
   if (cond.exists !== undefined) {
+    checked++;
     const exists = value !== undefined && value !== null;
     if (exists !== Boolean(cond.exists)) return false;
   }
-  if (cond.equals !== undefined && value !== cond.equals) return false;
+  if (cond.equals !== undefined) {
+    checked++;
+    if (value !== cond.equals) return false;
+  }
   if (cond.regex !== undefined) {
+    checked++;
     if (value === undefined) return false;
-    if (!new RegExp(cond.regex, cond.flags ?? "i").test(String(value))) return false;
+    if (!new RegExp(cond.regex, cond.flags ?? "i").test(conditionText(value))) return false;
   }
   if (cond.contains !== undefined) {
+    checked++;
     if (value === undefined) return false;
-    if (!String(value).includes(String(cond.contains))) return false;
+    if (!conditionText(value).includes(String(cond.contains))) return false;
   }
-  return true;
+  return checked > 0;
 }
 
 function getByPath(obj, dotPath) {
@@ -331,6 +368,7 @@ function getByPath(obj, dotPath) {
   let cur = obj;
   for (const part of parts) {
     if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    if (!Object.hasOwn(cur, part)) return undefined;
     cur = cur[part];
   }
   return cur;

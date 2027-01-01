@@ -188,7 +188,7 @@ function rowHtml(e) {
     tests.retries(e) ? '<strong class="blue">Retry?</strong>' :
     impacted(e) ? '<strong class="amber">' + esc(e.replay.status.replaceAll("_"," ")) + "</strong>" : "";
   return '<button type="button" class="row' + (selected === e.seq ? " active" : "") + '" id="event-' + e.seq +
-    '" data-seq="' + e.seq + '" aria-pressed="' + (selected === e.seq) + '">' +
+    '" data-seq="' + e.seq + '"' + (selected === e.seq ? ' aria-current="true"' : "") + '>' +
     '<span class="seq">#' + e.seq + '</span><span class="sym">' + icon(symbol(e), 17) + '</span>' +
     '<span style="min-width:0"><span class="name">' + esc(title(e)) + '</span><span class="sub">' +
     esc(String(subtitle(e)).slice(0, 140)) + '</span></span><span class="end">' + esc(duration(e)) + status + "</span></button>";
@@ -301,7 +301,9 @@ function inspect() {
   if (gaps.has(e.seq)) html += note("Incomplete evidence", gaps.get(e.seq).join(" · "), "", "alert");
   for (const o of observations.get(e.seq) ?? []) {
     if (o.kind === "error" || o.kind === "policy" && o.basis === "recorded") {
-      html += note(o.basis === "inferred" ? "Inferred from process output" : "Recorded failure", o.text + (o.policyRule ? " Rule " + o.policyRule : ""), "problem", "error");
+      const heading = o.basis === "inferred" ? "Inferred from process output" :
+        o.kind === "policy" ? "Recorded policy denial" : "Recorded failure";
+      html += note(heading, o.text + (o.policyRule ? " Rule " + o.policyRule : ""), "problem", "error");
     } else if (o.kind === "retry") html += note("Inferred retry", o.text, "info", "retry");
   }
   for (const ch of e.workspaceDiffs ?? []) html += patch(ch);

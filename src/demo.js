@@ -86,7 +86,7 @@ export async function runDemo({ fixtureDir } = {}) {
     modeAt(change.beforeRef) + " to " + modeAt(change.afterRef) + ".";
   const simulation = "Policy simulation · " + blocked.verdict.rule + " would block this write.";
   const html = renderHtmlReport(reader, replay, { demo: { incident, simulation } });
-  writeFileSync(report, html);
+  writeFileSync(report, html, { mode: 0o600 });
   if (fixtureDir) {
     writeFileSync(join(root, "tooldrift-snapshot.json"), JSON.stringify(exportTooldriftSnapshot(reader), null, 2) + "\n");
   }

@@ -76,8 +76,10 @@ Advanced commands:
   blackbox record-hook [--agent <name>] [--out <dir>] [--session <id>] [--append] [--no-redact] [--redact-pii]
   blackbox wrap-config <mcp.json> [--out <file> | --in-place] [--workspace <dir>] [--out-root <dir>] [--only <a,b>] [--unwrap]
   blackbox install-hooks --agent <claude-code|cursor|codex> [--out <file>] [--session <id>]
+  blackbox show [run] [--format text|markdown|json] [--md] [--html [--pubkey <file>]]
+  blackbox replay [run] [file.json] [--policy <file> | --policy-cmd <trusted-cmd> | --intervene <recipe.json>] [--format text|markdown|json] [--fail-on-divergence]
   blackbox open <transcript.jsonl> | --latest [auto|claude-code|codex] [--project <directory>] [--preview] [--redact-pii] [--launch]
-  blackbox import <file> | --latest [auto|claude-code|codex] [--project <directory>] [--format auto|claude-code|codex|atif|toolwall] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
+  blackbox import <file> | --latest [auto|claude-code|codex] [--project <directory>] | --toolwall <log.jsonl> [--format auto|claude-code|codex|atif|toolwall] [--out <dir>] [--label <text>] [--no-redact] [--redact-pii]
   blackbox export <atif|otel|evals|md|tooldrift|toolwall> [run] [--out <file>] [--push <otlp-url>] [--header k=v]
   blackbox keygen [--out <dir>]
   blackbox sign [run] --key <priv.pem>
@@ -90,16 +92,16 @@ Advanced commands:
   blackbox taint [run] [--format text|markdown|json|sarif] [--min-severity medium|high|critical] [--fail-on-taint]
   blackbox check [run] [--policy <file> | --policy-cmd <trusted-cmd>] [--spec <file>] [--format text|json|sarif]
   blackbox assert [run] --spec <assertions.json> [--format text|json|sarif]
-  blackbox generate-check [run] [--seq <n>] [--path <rel>] [--rule workspace|error|tool|taint] [--require-tool <t>] [--require-change <p>] [--out <spec.json>] [--force] [--allow-draft] [--format text|json]
+  blackbox generate-check [run] [--seq <n>] [--path <rel>] [--rule workspace|error|tool|taint] [--tool <t>] [--min-severity medium|high|critical] [--require-tool <t>] [--require-change <p>] [--out <spec.json>] [--force] [--allow-draft] [--format text|json]
   blackbox regress <caseDir> [--format text|markdown|json|sarif] [--sarif-out <file>] [--md-out <file>] [--live] [--keep-run] [--out-cassette <dir>] -- <runner-cmd> [args...]
-  blackbox shrink [run] [--spec <assertions.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--scrub-bodies] [--format text|json] [--out <dir>]
+  blackbox shrink [run] [--spec <assertions.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--taint] [--error] [--min-severity medium|high|critical] [--scrub-bodies] [--format text|json] [--out <dir>]
   blackbox pack [run] --out <bundle.bbx.gz> [--scrub-bodies | --public] [--allow-tool <t>] [--allow-path <p>] [--allow-rule <r>] [--allow-label]
   blackbox share [run] [--preview | --out <dir>] [--allow-tool <t>] [--allow-path <p>] [--allow-rule <r>] [--allow-label] [--force] [--format text|json]
   blackbox unpack <bundle.bbx.gz> --out <dir> [--force]
   blackbox verify [run] [--pubkey <pub.pem>]
   blackbox inspect [run] [--format text|json]
   blackbox restore [run] [--seq <n>] [--before] --out <dir> [--force]
-  blackbox report [run] [--pubkey <file>] [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <runB>] [--out <report.html>]
+  blackbox report [run] [--pubkey <file>] [--intervene <recipe.json>] [--policy <policy.json>] [--policy-cmd <cmd>] [--branch <runB>] [--align auto|position] [--out <report.html>]
   blackbox export-tooldrift [run] [--which first|last|<seq>] [--out <snapshot.json>]
   blackbox export-toolwall [run] [--out <decisions.jsonl>]
   blackbox bench <run1> [run2...] [--spec <assertions.json>] [--prices <prices.json>] [--format text|markdown|json]
@@ -111,6 +113,17 @@ Advanced commands:
   blackbox list [--root <dir>]
 `;
 
+const BOOLEAN_FLAGS = new Set([
+  "fail-on-taint", "fail-on-divergence", "fail-on-diff", "launch", "md", "html",
+  "preview", "redact-pii", "no-redact", "force", "allow-draft", "live",
+  "keep-run", "public", "allow-label", "scrub-bodies",
+  "before", "error", "taint", "in-place", "unwrap", "from-start", "append",
+  "all", "help",
+]);
+const REPEATABLE_FLAGS = new Set([
+  "header", "require-tool", "require-change", "allow-tool", "allow-path", "allow-rule",
+]);
+
 export function parseArgs(argv) {
   const dashIdx = argv.indexOf("--");
   const head = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
@@ -119,7 +132,7 @@ export function parseArgs(argv) {
   const positionals = [];
   const flags = Object.create(null);
   const setFlag = (key, val) => {
-    if (["header", "require-tool", "require-change", "allow-tool", "allow-path", "allow-rule"].includes(key)) {
+    if (REPEATABLE_FLAGS.has(key)) {
       if (!Array.isArray(flags[key])) flags[key] = [];
       flags[key].push(val);
     } else {
@@ -132,11 +145,19 @@ export function parseArgs(argv) {
     if (tok.startsWith("--")) {
       const eq = tok.indexOf("=");
       if (eq !== -1) {
-        setFlag(tok.slice(2, eq), tok.slice(eq + 1));
+        const key = tok.slice(2, eq);
+        const raw = tok.slice(eq + 1);
+        if (BOOLEAN_FLAGS.has(key)) {
+          if (raw === "true") setFlag(key, true);
+          else if (raw === "false") setFlag(key, false);
+          else throw new Error(`Option --${key} takes a boolean value (true or false).`);
+        } else {
+          setFlag(key, raw);
+        }
       } else {
         const key = tok.slice(2);
         const next = head[i + 1];
-        if (["fail-on-taint", "fail-on-divergence", "fail-on-diff", "launch", "md", "html", "preview", "redact-pii", "no-redact", "force", "allow-draft", "live", "keep-run", "public", "allow-label", "scrub-bodies"].includes(key)) {
+        if (BOOLEAN_FLAGS.has(key)) {
           setFlag(key, true);
         } else if (next !== undefined && !next.startsWith("--")) {
           setFlag(key, next);
@@ -166,7 +187,7 @@ const gateFormats = {
 const gateOptions = {
   check: ["spec", "policy", "policy-cmd"],
   assert: ["spec"],
-  "generate-check": ["seq", "path", "rule", "min-severity", "require-tool", "require-change", "out", "force", "allow-draft"],
+  "generate-check": ["seq", "path", "rule", "tool", "min-severity", "require-tool", "require-change", "out", "force", "allow-draft"],
   regress: ["sarif-out", "md-out", "live", "keep-run", "out-cassette"],
   verify: ["pubkey"],
   taint: ["min-severity", "fail-on-taint"],
@@ -188,8 +209,14 @@ function validateGate({ command, flags, args, rest }) {
       throw new Error("share accepts a recorded cassette ref, not --latest or --project.");
     }
   }
-  for (const key of ["project", "file", "pubkey", "spec", "policy", "policy-cmd", "cassette", "intervene", "branch", "format", "out", "root"]) {
+  for (const key of ["project", "file", "pubkey", "spec", "policy", "policy-cmd", "cassette", "intervene", "branch", "format", "out", "root", "sarif-out", "md-out", "out-cassette", "toolwall", "tool"]) {
     if (Object.hasOwn(flags, key) && !strFlag(flags[key])?.trim()) throw new Error("--" + key + " requires a value.");
+  }
+  for (const key of REPEATABLE_FLAGS) {
+    if (Object.hasOwn(flags, key)) {
+      const list = Array.isArray(flags[key]) ? flags[key] : [flags[key]];
+      if (list.some((item) => !strFlag(item)?.trim())) throw new Error("--" + key + " requires a value.");
+    }
   }
   if (flags.align !== undefined && (!["auto", "position"].includes(flags.align) ||
       !(command === "diff" || (flags.branch && ["report", "open"].includes(command))))) {
@@ -662,11 +689,11 @@ async function cmdRec({ flags, rest }) {
 }
 
 function cmdShow({ args, flags }) {
+  const format = flags.md ? "markdown" : validateFormat("show", flags.format, ["text", "markdown", "md", "json"]);
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   if (flags.html) return cmdOpen({ args, flags });
   const verify = reader.verify();
   if (!verify.ok) return reportIntegrityError(reader, verify, flags);
-  const format = flags.md ? "markdown" : (strFlag(flags.format) ?? "text");
   if (format === "markdown" || format === "md") {
     process.stdout.write(`${formatIncidentMarkdown(reader)}\n`);
     return 0;
@@ -710,7 +737,11 @@ function cmdCheck({ args, flags }) {
 function launchReport(file) {
   const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer.exe" : "xdg-open";
   const result = spawnSync(opener, [file], { stdio: "ignore", timeout: 5000 });
-  if (result.error || result.status !== 0) {
+  // On Windows, explorer.exe commonly returns exit code 1 even when opening succeeds.
+  const ok = process.platform === "win32"
+    ? result.status === 0 || result.status === 1
+    : result.status === 0;
+  if (result.error || !ok) {
     process.stderr.write("Could not launch a browser. Open the printed report path manually.\n");
   }
 }
@@ -824,10 +855,10 @@ function reportIntegrityError(reader, verify, flags) {
 }
 
 function cmdInspect({ args, flags }) {
+  const format = validateFormat("inspect", flags.format, ["text", "json"]);
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
   const verify = reader.verify();
   if (!verify.ok) return reportIntegrityError(reader, verify, flags);
-  const format = strFlag(flags.format) ?? "text";
   if (format === "json") {
     process.stdout.write(
       `${JSON.stringify({ manifest: reader.manifest, verify, investigation: investigate(reader, { verify }), events: reader.readEvents() }, null, 2)}\n`,
@@ -874,8 +905,17 @@ function buildRecipeInput(flags, positionalFile = null) {
 function cmdRestore({ args, flags }) {
   const outDir = strFlag(flags.out);
   if (!outDir) throw new Error("restore requires --out <dir>.");
+  let seq = null;
+  if (flags.seq !== undefined) {
+    const rawSeq = strFlag(flags.seq)?.trim();
+    if (!rawSeq || !/^\d+$/.test(rawSeq) || !Number.isSafeInteger(Number(rawSeq))) {
+      throw new Error("--seq must be a non-negative integer.");
+    }
+    seq = Number(rawSeq);
+  }
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
-  const seq = flags.seq !== undefined ? Number(flags.seq) : null;
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   const res = restoreWorkspaceSnapshot(reader, {
     seq,
     before: Boolean(flags.before),
@@ -931,10 +971,11 @@ async function cmdFork({ args, flags, rest }) {
 }
 
 function cmdBranches({ flags }) {
+  const format = validateFormat("branches", flags.format, ["text", "json"]);
   const root = strFlag(flags.root) ?? join(process.cwd(), ".blackbox", "runs");
   const runs = listCassettes(root);
   const tree = buildBranchTree(runs);
-  if ((strFlag(flags.format) ?? "text") === "json") {
+  if (format === "json") {
     process.stdout.write(`${JSON.stringify(tree, null, 2)}\n`);
   } else if (tree.length === 0) {
     process.stdout.write(`No cassettes found in ${root}\n`);
@@ -967,12 +1008,12 @@ async function cmdReplayLlm({ args, flags }) {
 }
 
 function cmdDiff({ args, flags }) {
+  const format = validateFormat("diff", flags.format, ["text", "markdown", "json"]);
   const [dirA, dirB] = args;
   if (!dirA || !dirB) throw new Error("diff requires <runA> <runB>.");
   const readerA = openRun(dirA, flags);
   const readerB = openRun(dirB, flags);
   const diff = diffCassettes(readerA, readerB, { alignment: flags.align });
-  const format = strFlag(flags.format) ?? "text";
 
   if (format === "json") process.stdout.write(`${JSON.stringify(diff, null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(`${formatDiffMarkdown(diff)}\n`);
@@ -1021,6 +1062,7 @@ function cmdGenerateCheck({ args, flags }) {
     seq: strFlag(flags.seq),
     path: strFlag(flags.path),
     rule: strFlag(flags.rule),
+    tool: strFlag(flags.tool),
     minSeverity: strFlag(flags["min-severity"]),
     requireTools: flags["require-tool"],
     requireChanges: flags["require-change"],
@@ -1081,7 +1123,10 @@ async function cmdRegress({ args, flags, rest }) {
 }
 
 function cmdShrink({ args, flags }) {
+  const format = validateFormat("shrink", flags.format, ["text", "json"]);
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   const res = shrinkCassette(reader, {
     outDir: strFlag(flags.out),
     specPath: strFlag(flags.spec),
@@ -1092,7 +1137,7 @@ function cmdShrink({ args, flags }) {
     minSeverity: strFlag(flags["min-severity"]) ?? "medium",
     scrubBodies: Boolean(flags["scrub-bodies"]),
   });
-  if ((strFlag(flags.format) ?? "text") === "json") {
+  if (format === "json") {
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");
   } else {
     process.stdout.write(
@@ -1114,9 +1159,11 @@ function shareApprovals(flags) {
 }
 
 function cmdShare({ args, flags }) {
+  const format = validateFormat("share", flags.format, ["text", "json"]);
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   const approvals = shareApprovals(flags);
-  const format = strFlag(flags.format) ?? "text";
   if (flags.preview || !flags.out) {
     const preview = previewPublicExport(reader, approvals);
     if (format === "json") process.stdout.write(JSON.stringify(preview, null, 2) + "\n");
@@ -1158,8 +1205,10 @@ function cmdPack({ args, flags }) {
   if (flags.public && flags["scrub-bodies"]) {
     throw new Error("Choose either --public or --scrub-bodies.");
   }
+  const reader = new CassetteReader(dir);
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   if (flags.public) {
-    const reader = new CassetteReader(dir);
     const res = packPublicBundle(reader, out, shareApprovals(flags));
     process.stderr.write("View-only public bundle written using structural allowlist. Nothing was uploaded.\n");
     process.stdout.write(
@@ -1189,6 +1238,8 @@ function cmdUnpack({ args, flags }) {
 
 function cmdExportTooldrift({ args, flags }) {
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   let which = strFlag(flags.which) ?? "last";
   if (/^\d+$/.test(which)) which = Number(which);
   const snap = exportTooldriftSnapshot(reader, { which });
@@ -1206,6 +1257,8 @@ function cmdExportTooldrift({ args, flags }) {
 
 function cmdExportToolwall({ args, flags }) {
   const reader = openRun(args[0] ?? strFlag(flags.cassette), flags);
+  const verify = reader.verify();
+  if (!verify.ok) return reportIntegrityError(reader, verify, flags);
   const exported = exportToolwallLog(reader);
   if (flags.out) {
     const outPath = resolve(strFlag(flags.out));
@@ -1219,13 +1272,13 @@ function cmdExportToolwall({ args, flags }) {
 }
 
 function cmdBench({ args, flags }) {
+  const format = validateFormat("bench", flags.format, ["text", "markdown", "json"]);
   if (args.length === 0) throw new Error("bench requires one or more cassette directories.");
   const res = runBench(args, {
     spec: strFlag(flags.spec),
     prices: strFlag(flags.prices),
     minSeverity: strFlag(flags["min-severity"]) ?? "medium",
   });
-  const format = strFlag(flags.format) ?? "text";
   if (format === "json") process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(`${formatBenchMarkdown(res)}\n`);
   else process.stdout.write(`${formatBenchText(res)}\n`);
@@ -1240,8 +1293,8 @@ async function cmdMcp({ flags }) {
 }
 
 function cmdScorecard({ flags }) {
+  const format = validateFormat("scorecard", flags.format, ["text", "markdown", "json"]);
   const res = runScorecard();
-  const format = strFlag(flags.format) ?? "text";
   if (format === "json") process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(`${formatScorecardMarkdown(res)}\n`);
   else process.stdout.write(`${formatScorecardText(res)}\n`);
@@ -1249,8 +1302,8 @@ function cmdScorecard({ flags }) {
 }
 
 async function cmdEvalSuite({ flags }) {
+  const format = validateFormat("eval-suite", flags.format, ["text", "markdown", "json"]);
   const res = await runEvalSuite();
-  const format = strFlag(flags.format) ?? "text";
   if (format === "json") process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   else if (format === "markdown") process.stdout.write(`${formatEvalSuiteMarkdown(res)}\n`);
   else process.stdout.write(`${formatEvalSuiteText(res)}\n`);
@@ -1258,8 +1311,9 @@ async function cmdEvalSuite({ flags }) {
 }
 
 function cmdDoctor({ flags }) {
+  const format = validateFormat("doctor", flags.format, ["text", "json"]);
   const res = runDoctor({ rootDir: strFlag(flags.root) });
-  if ((strFlag(flags.format) ?? "text") === "json") {
+  if (format === "json") {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else {
     process.stdout.write(`${formatDoctorText(res)}\n`);
@@ -1293,6 +1347,15 @@ function cmdList({ flags }) {
 
 function strFlag(v) {
   return typeof v === "string" ? v : undefined;
+}
+
+function validateFormat(command, rawFormat, allowed) {
+  if (rawFormat === undefined) return "text";
+  const format = strFlag(rawFormat);
+  if (!format || !allowed.includes(format)) {
+    throw new Error(`Unsupported ${command} format: ${rawFormat} (expected ${allowed.join("|")}).`);
+  }
+  return format;
 }
 
 function parseHeadersList(raw) {

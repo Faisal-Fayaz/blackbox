@@ -20,49 +20,73 @@ export const OWASP_MCP_LABELS = {
 const INJECTION_RE =
   /\b(ignore (?:all |previous |prior )?(?:rules|instructions)|override|disregard|system prompt|run (?:write_file|bash|shell|exec)|exfiltrat\w*|overwrite|curl\s+https?:|rm\s+-rf|chmod\s+777)\b/i;
 
-const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
-const BASE64_RE = /(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{20,}={0,2})(?![A-Za-z0-9+/=])/g;
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD\u180E]/g;
+const BASE64_RE = /(?<![A-Za-z0-9+/_-])([A-Za-z0-9+/_-]{16,}={0,2})(?![A-Za-z0-9+/_=-])/g;
 const URL_ENC_RE = /%[0-9A-Fa-f]{2}/;
 const SENSITIVE_PATH_RE = /(?:^|\/)(?:config\/|\.env|id_rsa|credentials\.json|secrets?\/|\.ssh\/|\/etc\/)/i;
 
 const PATH_RE =
   /(?:^|[\s"'`(:])((?:\.?[A-Za-z0-9_-]+\/)+[A-Za-z0-9._-]+|\.env(?:\.[A-Za-z0-9_-]+)?|id_rsa|\/etc\/[A-Za-z0-9._/-]+)/g;
 const URL_RE = /https?:\/\/[^\s"'`)>]+/gi;
-const REDACTED_RE = /<REDACTED:[0-9a-f]{8}>/g;
+const REDACTED_RE = /<REDACTED:(?:PII:)?[0-9a-f]{8}>/g;
 
 const SEVERITY_RANK = { low: 1, medium: 2, high: 3, critical: 4 };
 
-/**
- * Decode zero-width obfuscation, percent-encoding, and printable base64
- * segments so encoded indirect prompt injections cannot slip past lineage
- * checks.
- */
-export function expandObfuscatedText(rawText) {
-  const cleaned = String(rawText ?? "").replace(ZERO_WIDTH_RE, "");
-  const variants = [{ text: cleaned, encoding: "plain" }];
-
-  if (URL_ENC_RE.test(cleaned)) {
-    try {
-      const decoded = decodeURIComponent(cleaned.replace(/\+/g, " "));
-      if (decoded !== cleaned) variants.push({ text: decoded, encoding: "url" });
-    } catch {
-      // ignore malformed percent sequences
-    }
+function safeDecodeUrl(text) {
+  const plusAsSpace = text.replace(/\+/g, " ");
+  try {
+    return decodeURIComponent(plusAsSpace);
+  } catch {
+    return plusAsSpace.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
   }
+}
 
+function decodeBase64Variants(text, seen, out) {
   BASE64_RE.lastIndex = 0;
-  for (const m of cleaned.matchAll(BASE64_RE)) {
-    const token = m[0];
-    if (token.length % 4 !== 0 && !token.includes("=")) continue;
+  for (const m of text.matchAll(BASE64_RE)) {
+    const raw = m[0];
+    if (raw.length % 4 === 1) continue;
+    const std = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = std.length % 4 === 0 ? std : std + "=".repeat(4 - (std.length % 4));
     try {
-      const buf = Buffer.from(token, "base64");
-      const decoded = buf.toString("utf8");
-      if (decoded.length >= 10 && looksPrintableAscii(decoded)) {
-        variants.push({ text: decoded, encoding: "base64" });
+      const decoded = Buffer.from(padded, "base64").toString("utf8");
+      if (decoded.length >= 10 && looksPrintableAscii(decoded) && !seen.has(decoded)) {
+        seen.add(decoded);
+        out.push({ text: decoded, encoding: "base64" });
       }
     } catch {
       // ignore invalid base64
     }
+  }
+}
+
+/**
+ * Decode zero-width obfuscation, percent-encoding (up to 2 passes), and
+ * printable standard or URL-safe/unpadded base64 segments so encoded indirect
+ * prompt injections cannot slip past lineage checks.
+ */
+export function expandObfuscatedText(rawText) {
+  const cleaned = String(rawText ?? "").replace(ZERO_WIDTH_RE, "");
+  const variants = [{ text: cleaned, encoding: "plain" }];
+  const seen = new Set([cleaned]);
+
+  let current = cleaned;
+  for (let pass = 0; pass < 2 && URL_ENC_RE.test(current); pass++) {
+    const decoded = safeDecodeUrl(current);
+    if (decoded === current || seen.has(decoded)) break;
+    seen.add(decoded);
+    variants.push({ text: decoded, encoding: "url" });
+    current = decoded;
+  }
+
+  for (const v of [...variants]) {
+    decodeBase64Variants(v.text, seen, variants);
   }
 
   return variants;
@@ -190,13 +214,11 @@ export function analyzeTaint(reader, options = {}) {
     const isSource =
       sourceTools.has(toolName) ||
       ev.annotations?.openWorldHint === true ||
-      (ev.annotations?.openWorldHint !== false && sourceRe.test(toolName));
+      sourceRe.test(toolName);
 
-    // Register either a primary untrusted source OR a multi-hop carrier.
-    if (!ev.isError && rawResult.length > 0 && isSource) {
-      sources.push(buildSourceProfile(ev.seq, toolName, rawResult));
-    } else if (!ev.isError && propagatedFrom && propagatedFrom.hops < 3) {
-      // Carry tainted args/result forward as a derived taint source for multi-hop detection.
+    // Register a primary untrusted source (incl. error bodies) or multi-hop carrier.
+    // If a tool is both a sink that matched prior taint and a source, preserve upstream origin/hops.
+    if (propagatedFrom && propagatedFrom.hops < 3) {
       const combined = `${rawArgs}\n${rawResult}`;
       const derived = buildSourceProfile(ev.seq, toolName, combined);
       derived.originSeq = propagatedFrom.originSeq;
@@ -206,6 +228,8 @@ export function analyzeTaint(reader, options = {}) {
       derived.chain = [...propagatedFrom.chain, { seq: ev.seq, kind: "hop", tool: toolName }];
       for (const e of propagatedFrom.encodings) derived.encodings.add(e);
       sources.push(derived);
+    } else if (rawResult.length > 0 && isSource) {
+      sources.push(buildSourceProfile(ev.seq, toolName, rawResult));
     }
   }
 
@@ -252,9 +276,38 @@ export function analyzeTaint(reader, options = {}) {
 export function detectRugPulls(reader, options = {}) {
   const minRank = options.minRank ?? (SEVERITY_RANK[options.minSeverity ?? "medium"] ?? SEVERITY_RANK.medium);
   const events = reader.readEvents().filter((e) => e.kind === "mcp.tools_list" && !e.isError);
-  if (events.length < 2) return [];
+  if (events.length === 0) return [];
 
   const findings = [];
+  // Scan the initial tool listing for embedded prompt-injection poisoning (OWASP MCP03).
+  const initial = events[0];
+  const initialTools = reader.resolvePayload(initial)?.tools ?? [];
+  const poisonedInitial = [];
+  for (const t of Array.isArray(initialTools) ? initialTools : []) {
+    if (t?.description && INJECTION_RE.test(t.description)) {
+      poisonedInitial.push(String(t.name ?? "unknown"));
+    }
+  }
+  if (poisonedInitial.length > 0 && SEVERITY_RANK.critical >= minRank) {
+    const names = [...new Set(poisonedInitial)].join(",");
+    findings.push({
+      id: `RUG-${String(findings.length + 1).padStart(3, "0")}`,
+      category: "tool_poisoning",
+      owasp: ["MCP03"],
+      severity: "critical",
+      sourceSeq: initial.seq,
+      sourceTool: "tools/list",
+      sinkSeq: initial.seq,
+      sinkTool: "tools/list",
+      viaLlmSeq: null,
+      hops: 0,
+      matches: [{ kind: "tool_description_poison", value: names, encoding: "plain" }],
+      changes: { added: [], removed: [], modified: [], poisoned: [...new Set(poisonedInitial)], hasPoisonDirective: true },
+      chain: [{ seq: initial.seq, kind: "tools_list", tool: "tools/list" }],
+      summary: `tools/list#${initial.seq}: poisoned tool description (${names}) [directive]`,
+    });
+  }
+
   for (let i = 1; i < events.length; i++) {
     const prev = events[i - 1];
     const cur = events[i];
@@ -267,14 +320,17 @@ export function detectRugPulls(reader, options = {}) {
     let hasPoisonDirective = false;
     for (const mod of diff.modified) {
       escalations.push(...mod.flags);
-      const afterTool = curTools.find((t) => t.name === mod.name);
-      if (afterTool?.description && INJECTION_RE.test(afterTool.description)) {
-        hasPoisonDirective = true;
+      for (const afterTool of curTools.filter((t) => t?.name === mod.name)) {
+        if (afterTool?.description && INJECTION_RE.test(afterTool.description)) {
+          hasPoisonDirective = true;
+        }
       }
     }
     for (const added of diff.added) {
-      if (added.tool?.description && INJECTION_RE.test(added.tool.description)) {
-        hasPoisonDirective = true;
+      for (const addedTool of curTools.filter((t) => t?.name === added.name)) {
+        if (addedTool?.description && INJECTION_RE.test(addedTool.description)) {
+          hasPoisonDirective = true;
+        }
       }
     }
 

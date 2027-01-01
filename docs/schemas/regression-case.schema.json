@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Faisal-Fayaz/blackbox/schemas/regression-case.schema.json",
+  "$id": "https://github.com/Faisal-Fayaz/blackbox/docs/schemas/regression-case.schema.json",
   "title": "Blackbox Regression Case (case.json)",
   "description": "Untrusted fixture manifest consumed by `blackbox regress`. Executable selection is forbidden inside case.json; pass the trusted runner after `--` on the CLI.",
   "type": "object",
@@ -8,28 +8,41 @@
   "required": ["schemaVersion", "id"],
   "properties": {
     "schemaVersion": { "const": 1 },
-    "id": { "type": "string", "minLength": 1 },
-    "caseVersion": { "type": "string", "minLength": 1 },
-    "description": { "type": "string" },
-    "workspace": { "type": "string", "minLength": 1 },
-    "requests": { "type": "string", "minLength": 1 },
-    "stubs": { "type": "string", "minLength": 1 },
-    "assertions": { "type": "string", "minLength": 1 },
+    "id": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "caseVersion": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Optional case version label. At runtime, src/regression.js defaults missing, blank, or non-string values to \"1.0.0\"."
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional human-readable case summary. At runtime, src/regression.js defaults non-string values to \"\"."
+    },
+    "workspace": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "requests": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "stubs": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "assertions": { "type": "string", "minLength": 1, "pattern": "\\S" },
     "stubTools": {
       "type": "array",
-      "items": { "type": "string", "minLength": 1 }
+      "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
     },
     "liveTools": {
       "type": "array",
-      "items": { "type": "string", "minLength": 1 }
+      "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
     },
     "workspaceEnv": {
       "type": "string",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "description": "Protected OS/loader/credential variable names are rejected at runtime."
     },
     "env": {
       "type": "object",
-      "additionalProperties": { "type": "string" }
+      "propertyNames": {
+        "enum": ["TZ", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "CI"]
+      },
+      "additionalProperties": { "type": "string" },
+      "description": "Allowlisted safe environment variables only (TZ, LANG, LC_ALL, LC_CTYPE, NO_COLOR, CI). Secret-like values are rejected at runtime."
     },
     "timeoutMs": {
       "type": "integer",

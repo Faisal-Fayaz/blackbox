@@ -132,7 +132,7 @@ test("analyzeTaint flags redacted secret token exfiltration as critical", () => 
   }
 });
 
-test("analyzeTaint honors openWorldHint: false so local search_code is not flagged as untrusted source", () => {
+test("analyzeTaint does not let server-supplied openWorldHint: false suppress source detection", () => {
   const tmp = mkdtempSync(join(tmpdir(), "blackbox-taint-local-"));
   try {
     const dir = join(tmp, "local");
@@ -151,8 +151,9 @@ test("analyzeTaint honors openWorldHint: false so local search_code is not flagg
 
     const report = analyzeTaint(new CassetteReader(dir));
     assert.equal(report.ok, true);
-    assert.equal(report.sourceCount, 0);
-    assert.equal(report.tainted, false);
+    assert.ok(report.sourceCount >= 1);
+    assert.equal(report.tainted, true);
+    assert.ok(report.findings.some((f) => f.sourceTool === "search_code"));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

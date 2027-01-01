@@ -159,7 +159,7 @@ export function formatReplayMarkdown(report) {
     const detail = row.diffs.length > 0
       ? row.diffs.slice(0, 2).map((d) => `${d.path}: ${d.kind}`).join("; ")
       : row.note ?? "";
-    lines.push(`| ${row.seq} | \`${row.kind}\` | ${row.tool ?? row.model ?? "—"} | \`${row.status}\` | ${detail} |`);
+    lines.push(`| ${row.seq} | \`${escapeMdCell(row.kind)}\` | ${escapeMdCell(row.tool ?? row.model ?? "—")} | \`${escapeMdCell(row.status)}\` | ${escapeMdCell(detail)} |`);
   }
   return lines.join("\n");
 }
@@ -210,7 +210,7 @@ export function formatDiffMarkdown(diff) {
   lines.push("| ---: | --- | --- | --- | --- |");
   for (const s of diff.steps) {
     lines.push(
-      `| ${s.index} | \`${s.status}\`${s.ambiguous ? " (ambiguous)" : ""} | ${s.toolA ?? s.tool ?? s.kindA ?? "—"} | ${s.toolB ?? s.tool ?? s.kindB ?? "—"} | ${s.diffs ? s.diffs.length : 0} |`,
+      `| ${s.index} | \`${escapeMdCell(s.status)}\`${s.ambiguous ? " (ambiguous)" : ""} | ${escapeMdCell(s.toolA ?? s.tool ?? s.kindA ?? "—")} | ${escapeMdCell(s.toolB ?? s.tool ?? s.kindB ?? "—")} | ${s.diffs ? s.diffs.length : 0} |`,
     );
   }
   return lines.join("\n");
@@ -410,7 +410,7 @@ export function formatIncidentMarkdown(reader, options = {}) {
     lines.push("| ID | Severity | OWASP | Summary |");
     lines.push("| --- | --- | --- | --- |");
     for (const f of taint.findings) {
-      lines.push(`| \`${f.id}\` | \`${f.severity}\` | ${f.owasp?.join(", ") || "—"} | ${f.summary.replace(/\|/g, "\\|")} |`);
+      lines.push(`| \`${escapeMdCell(f.id)}\` | \`${escapeMdCell(f.severity)}\` | ${escapeMdCell(f.owasp?.join(", ") || "—")} | ${escapeMdCell(f.summary)} |`);
     }
   }
 
@@ -428,13 +428,13 @@ export function formatIncidentMarkdown(reader, options = {}) {
     if (ev.incomplete) flags.push("INCOMPLETE");
     if (ev.policyEffect) flags.push(ev.policyEffect);
     if (ev.workspaceDelta?.changedCount) flags.push(`Δ ${ev.workspaceDelta.changedCount} file(s)`);
-    lines.push(`| ${ev.seq} | \`${ev.kind}\` | ${summarizeEvent(ev).replace(/\|/g, "\\|")} | ${dur} | ${flags.join(", ") || "—"} |`);
+    lines.push(`| ${ev.seq} | \`${escapeMdCell(ev.kind)}\` | ${escapeMdCell(summarizeEvent(ev))} | ${dur} | ${flags.join(", ") || "—"} |`);
   }
 
   const changedFiles = [];
   for (const ev of events) {
     for (const c of ev.workspaceDelta?.changes ?? []) {
-      changedFiles.push(`- seq #${ev.seq} (\`${ev.tool ?? ev.kind}\`): \`${c.status}\` \`${c.path}\``);
+      changedFiles.push(`- seq #${ev.seq} (\`${String(ev.tool ?? ev.kind).replace(/\r?\n/g, " ")}\`): \`${c.status}\` \`${String(c.path).replace(/\r?\n/g, " ")}\``);
     }
   }
   if (changedFiles.length > 0) {
@@ -445,6 +445,10 @@ export function formatIncidentMarkdown(reader, options = {}) {
   }
 
   return lines.join("\n");
+}
+
+function escapeMdCell(s) {
+  return String(s ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
 
 function escapeHtml(s) {

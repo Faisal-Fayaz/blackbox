@@ -103,8 +103,10 @@ test("startMcpHttpRecorder proxies JSON and SSE Streamable HTTP MCP traffic", as
     const reader = new CassetteReader(casDir);
     assert.equal(reader.verify().ok, true);
     const call = reader.readEvents().find((e) => e.kind === "mcp.tool_call");
+    const toolsList = reader.readEvents().find((e) => e.kind === "mcp.tools_list");
     assert.equal(call.tool, "ping");
-    assert.equal(call.sessionId, "sess-99");
+    assert.match(call.sessionId, /^<REDACTED:[0-9a-f]{8}>$/);
+    assert.equal(call.sessionId, toolsList.sessionId);
     assert.equal(call.transport, "streamable-http");
     assert.equal(reader.resolvePayload(call).result.content[0].text, "pong");
   } finally {

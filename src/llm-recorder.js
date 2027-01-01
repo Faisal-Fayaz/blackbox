@@ -98,10 +98,12 @@ export async function startLlmRecorder(options) {
             const provider = detectProvider(reqPath, reqJson);
             const safeReqHeaders = redactHeaders(req.headers, {
               enabled: writer.redact,
+              pii: writer.redactPii,
               stats: writer.redactionStats,
             });
             const safeResHeaders = redactHeaders(proxyRes.headers, {
               enabled: writer.redact,
+              pii: writer.redactPii,
               stats: writer.redactionStats,
             });
 

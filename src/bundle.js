@@ -1,12 +1,25 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import { canonicalJson, sha256, sha256Json, shortHash } from "./canonical.js";
 import { CassetteReader, CassetteWriter, stripShaPrefix } from "./cassette.js";
+import {
+  ALLOWED_EXIT_SOURCES,
+  ALLOWED_INCOMPLETE,
+  ALLOWED_KINDS,
+  ALLOWED_MODES,
+  ALLOWED_PHASES,
+  ALLOWED_POLICY_EFFECTS,
+  ALLOWED_WS_STATUS,
+  EPOCH_ISO,
+  sanitizeAnnotations,
+} from "./public-export.js";
 import { SIGNATURE_FILE } from "./signing.js";
 
 export const BUNDLE_FORMAT = "blackbox-bundle-v1";
+const DEFAULT_MAX_BUNDLE_BYTES = 256 * 1024 * 1024;
+const SCRUB_ENVELOPE_KEYS = new Set(["arguments", "result", "error", "request", "response", "text", "tools", "rawSse"]);
 
 /**
  * Pack a verified cassette into a single gzip-compressed portable bundle
@@ -36,40 +49,46 @@ export function packCassette(cassetteDir, outPath, options = {}) {
       return { ref: `sha256:${h}`, size: buf.length };
     };
 
+    const seqMap = new Map();
+    events.forEach((ev, idx) => seqMap.set(ev.seq, idx));
+
     const scrubbedEvents = [];
+    const eventCounts = {};
     let prevHash = "0".repeat(64);
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
-      const { hash: _h, prevHash: _p, payload, payloadRef, workspaceDelta, ...rest } = ev;
-      // A structural bundle omits the snapshot blobs and local launch context.
-      for (const key of ["snapshotRef", "payloadSize", "root", "workspace", "sourcePath", "command", "args", "cwd", "sandboxDir"]) {
-        delete rest[key];
-      }
+      const kind = ALLOWED_KINDS.has(ev.kind) ? ev.kind : "import.warning";
+      eventCounts[kind] = (eventCounts[kind] ?? 0) + 1;
+
       const scrubbedPayload =
-        payload !== undefined || payloadRef
+        ev.payload !== undefined || ev.payloadRef
           ? scrubPayloadStructure(reader.resolvePayload(ev))
           : undefined;
 
       const base = {
-        ...rest,
+        ...pickAllowedScrubbedFields(ev, seqMap),
         seq: i,
+        kind,
+        ts: EPOCH_ISO,
         prevHash,
-        ...(workspaceDelta
+        ...(ev.workspaceDelta && typeof ev.workspaceDelta === "object"
           ? {
               workspaceDelta: {
-                changedCount: workspaceDelta.changedCount,
-                changes: (workspaceDelta.changes ?? []).map((c) => ({
-                  path: c.path,
-                  status: c.status,
-                  ...(c.sizeBefore !== undefined ? { sizeBefore: c.sizeBefore } : {}),
-                  ...(c.sizeAfter !== undefined ? { sizeAfter: c.sizeAfter } : {}),
-                })),
+                changedCount: Number.isInteger(ev.workspaceDelta.changedCount) ? ev.workspaceDelta.changedCount : 0,
+                changes: Array.isArray(ev.workspaceDelta.changes)
+                  ? ev.workspaceDelta.changes.map((c) => ({
+                      path: typeof c?.path === "string" ? c.path : "file_unknown",
+                      status: ALLOWED_WS_STATUS.has(c?.status) ? c.status : "modified",
+                      ...(typeof c?.sizeBefore === "number" ? { sizeBefore: c.sizeBefore } : {}),
+                      ...(typeof c?.sizeAfter === "number" ? { sizeAfter: c.sizeAfter } : {}),
+                    }))
+                  : [],
               },
             }
           : {}),
         ...(scrubbedPayload !== undefined ? { payload: scrubbedPayload } : {}),
       };
-      if (scrubbedPayload !== undefined && canonicalJson(scrubbedPayload).length > 4096) {
+      if (scrubbedPayload !== undefined && Buffer.byteLength(canonicalJson(scrubbedPayload), "utf8") > 4096) {
         delete base.payload;
         const stored = putTmp(scrubbedPayload);
         base.payloadRef = stored.ref;
@@ -83,22 +102,35 @@ export function packCassette(cassetteDir, outPath, options = {}) {
     events = scrubbedEvents;
     for (const [h, b64] of tmpBlobs.entries()) blobs[h] = b64;
     manifest = {
-      ...manifest,
+      schemaVersion: 1,
+      tool: "blackbox",
+      runId: `scrubbed-${shortHash(prevHash, 8)}`,
+      mode: ALLOWED_MODES.has(manifest.mode) ? manifest.mode : "mcp",
+      redact: true,
+      redactPii: Boolean(manifest.redactPii),
+      startedAt: EPOCH_ISO,
+      finishedAt: EPOCH_ISO,
       eventCount: events.length,
+      eventCounts,
       blobs: Object.keys(blobs).length,
+      redactions: manifest.redactions ?? 0,
       rootHash: prevHash,
       cwd: null,
       command: null,
       label: null,
       source: null,
-      metadata: { scrubbedBodies: true, originalRootHash: verify.rootHash },
+      metadata: { scrubbedBodies: true, viewOnly: true, runnable: false },
     };
   } else {
     const refs = new Set();
     const walk = (v) => {
       if (typeof v === "string" && /^sha256:[0-9a-f]{64}$/.test(v)) {
         const h = stripShaPrefix(v);
-        if (refs.has(h) || !reader.hasBlob(h)) return;
+        if (refs.has(h)) return;
+        if (!reader.hasBlob(h)) {
+          if (allowTampered) return;
+          throw new Error(`Missing referenced blob ${h} during pack`);
+        }
         refs.add(h);
         const buf = reader.readBlobBytes(h);
         blobs[h] = buf.toString("base64");
@@ -142,7 +174,7 @@ export function packCassette(cassetteDir, outPath, options = {}) {
   const gz = gzipSync(raw, { level: 9 });
   const target = resolve(outPath);
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, gz);
+  writeFileSync(target, gz, { mode: 0o600 });
 
   return {
     outPath: target,
@@ -156,29 +188,71 @@ export function packCassette(cassetteDir, outPath, options = {}) {
   };
 }
 
+function pickAllowedScrubbedFields(ev, seqMap) {
+  const out = {};
+  if (typeof ev.durationMs === "number" && Number.isFinite(ev.durationMs)) out.durationMs = ev.durationMs;
+  if (typeof ev.isError === "boolean") out.isError = ev.isError;
+  if (typeof ev.processExitCode === "number" && Number.isInteger(ev.processExitCode)) out.processExitCode = ev.processExitCode;
+  if (typeof ev.exitCode === "number" && Number.isInteger(ev.exitCode)) out.exitCode = ev.exitCode;
+  if (ALLOWED_EXIT_SOURCES.has(ev.exitCodeSource)) out.exitCodeSource = ev.exitCodeSource;
+  if (ALLOWED_INCOMPLETE.has(ev.incomplete)) out.incomplete = ev.incomplete;
+  if (ALLOWED_POLICY_EFFECTS.has(ev.policyEffect)) out.policyEffect = ev.policyEffect;
+  if (typeof ev.policyRule === "string" && ev.policyRule) out.policyRule = ev.policyRule;
+  if (typeof ev.tool === "string" && ev.tool) out.tool = ev.tool;
+  if (typeof ev.toolCount === "number" && Number.isInteger(ev.toolCount)) out.toolCount = ev.toolCount;
+  if (typeof ev.truncated === "boolean") out.truncated = ev.truncated;
+  if (ALLOWED_PHASES.has(ev.phase)) out.phase = ev.phase;
+  if (typeof ev.tracksIncompleteCalls === "boolean") out.tracksIncompleteCalls = ev.tracksIncompleteCalls;
+  if (typeof ev.status === "number" && Number.isInteger(ev.status)) out.status = ev.status;
+  if (typeof ev.stream === "boolean") out.stream = ev.stream;
+  if (typeof ev.toolCallCount === "number" && Number.isInteger(ev.toolCallCount)) out.toolCallCount = ev.toolCallCount;
+  if (seqMap.has(ev.parentSeq)) out.parentSeq = seqMap.get(ev.parentSeq);
+  if (seqMap.has(ev.causedByLlmSeq)) out.causedByLlmSeq = seqMap.get(ev.causedByLlmSeq);
+  const annotations = sanitizeAnnotations(ev.annotations);
+  if (annotations) out.annotations = annotations;
+  return out;
+}
+
 function scrubPayloadStructure(val) {
   if (val === null || val === undefined) return val;
   if (typeof val === "string") {
     return {
       _scrubbed: true,
+      type: "string",
       bytes: Buffer.byteLength(val, "utf8"),
-      sha256: sha256(val).slice(0, 16),
     };
   }
-  if (typeof val === "number" || typeof val === "boolean") return val;
+  if (typeof val === "number" || typeof val === "boolean") {
+    return { _scrubbed: true, type: typeof val };
+  }
   if (Array.isArray(val)) return val.map(scrubPayloadStructure);
   if (typeof val === "object") {
     const out = {};
+    let idx = 1;
     for (const [k, v] of Object.entries(val)) {
       if (k === "rawSse") {
-        out[k] = { _scrubbed: true, bytes: Buffer.byteLength(String(v), "utf8"), sha256: sha256(String(v)).slice(0, 16) };
-      } else {
+        out[k] = { _scrubbed: true, type: "sse", bytes: Buffer.byteLength(typeof v === "string" ? v : canonicalJson(v), "utf8") };
+      } else if (SCRUB_ENVELOPE_KEYS.has(k)) {
         out[k] = scrubPayloadStructure(v);
+      } else {
+        out[`key_${idx++}`] = scrubPayloadStructure(v);
       }
     }
     return out;
   }
   return val;
+}
+
+function assertNotSymlinkAndWrite(filePath, data, mode = 0o600) {
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to write through symlink: ${filePath}`);
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+  writeFileSync(filePath, data, { mode });
 }
 
 /**
@@ -187,20 +261,30 @@ function scrubPayloadStructure(val) {
  * `force: true` is passed.
  */
 export function unpackCassette(bundlePath, outDir, options = {}) {
-  const { force = false } = options;
+  const { force = false, maxBytes = DEFAULT_MAX_BUNDLE_BYTES } = options;
   const dest = resolve(outDir);
   if (existsSync(dest) && readdirSync(dest).length > 0 && !force) {
     throw new Error(`Refusing to unpack into non-empty directory ${dest} (pass --force to overwrite).`);
   }
 
   const gz = readFileSync(resolve(bundlePath));
-  const raw = gunzipSync(gz);
+  const raw = gunzipSync(gz, { maxOutputLength: maxBytes });
   const bundle = JSON.parse(raw.toString("utf8"));
   if (bundle?.format !== BUNDLE_FORMAT) {
     throw new Error(`Unsupported bundle format: ${bundle?.format}`);
   }
+  if (!bundle.manifest || typeof bundle.manifest !== "object" || Array.isArray(bundle.manifest)) {
+    throw new Error("Invalid bundle manifest: expected a JSON object.");
+  }
+  if (!Array.isArray(bundle.events)) {
+    throw new Error("Invalid bundle events: expected an array.");
+  }
 
-  mkdirSync(join(dest, "blobs"), { recursive: true });
+  const blobsDir = join(dest, "blobs");
+  mkdirSync(blobsDir, { recursive: true });
+  if (lstatSync(blobsDir).isSymbolicLink()) {
+    throw new Error(`Refusing to unpack through symlinked blobs directory: ${blobsDir}`);
+  }
   for (const [hash, b64] of Object.entries(bundle.blobs ?? {})) {
     if (!/^[0-9a-f]{64}$/.test(hash)) {
       throw new Error(`Invalid blob hash in bundle: ${hash}`);
@@ -210,17 +294,30 @@ export function unpackCassette(bundlePath, outDir, options = {}) {
     if (actual !== hash) {
       throw new Error(`Bundle blob checksum mismatch: expected ${hash}, got ${actual}`);
     }
-    const sub = join(dest, "blobs", hash.slice(0, 2));
+    const sub = join(blobsDir, hash.slice(0, 2));
     mkdirSync(sub, { recursive: true });
-    writeFileSync(join(sub, hash), buf, { mode: 0o600 });
+    if (lstatSync(sub).isSymbolicLink()) {
+      throw new Error(`Refusing to unpack through symlinked directory: ${sub}`);
+    }
+    assertNotSymlinkAndWrite(join(sub, hash), buf, 0o600);
   }
 
-  const tape = (bundle.events ?? []).map((ev) => canonicalJson(ev)).join("\n");
-  writeFileSync(join(dest, "tape.jsonl"), tape.length > 0 ? `${tape}\n` : "", { mode: 0o600 });
-  writeFileSync(join(dest, "manifest.json"), `${JSON.stringify(bundle.manifest, null, 2)}\n`, { mode: 0o600 });
-  const hasSig = Boolean(bundle.signature && typeof bundle.signature === "object" && !bundle.scrubbedBodies);
+  const tape = bundle.events.map((ev) => canonicalJson(ev)).join("\n");
+  assertNotSymlinkAndWrite(join(dest, "tape.jsonl"), tape.length > 0 ? `${tape}\n` : "", 0o600);
+  assertNotSymlinkAndWrite(join(dest, "manifest.json"), `${JSON.stringify(bundle.manifest, null, 2)}\n`, 0o600);
+  const sigPath = join(dest, SIGNATURE_FILE);
+  const hasSig = Boolean(
+    bundle.signature && typeof bundle.signature === "object" && !Array.isArray(bundle.signature) && !bundle.scrubbedBodies && !bundle.publicExport,
+  );
   if (hasSig) {
-    writeFileSync(join(dest, SIGNATURE_FILE), `${JSON.stringify(bundle.signature, null, 2)}\n`, { mode: 0o600 });
+    assertNotSymlinkAndWrite(sigPath, `${JSON.stringify(bundle.signature, null, 2)}\n`, 0o600);
+  } else {
+    try {
+      const st = lstatSync(sigPath);
+      if (st.isSymbolicLink() || st.isFile()) unlinkSync(sigPath);
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
   }
 
   const reader = new CassetteReader(dest);
@@ -264,14 +361,20 @@ function copyReferencedBlobs(value, sourceReader, writer, copied) {
  * distinct derived provenance. Used by `shrinkCassette`.
  */
 export function writeDerivedCassette(targetDir, sourceReader, subsetEvents, metadataPatch = {}) {
+  const resolvedTarget = resolve(targetDir);
+  if (resolvedTarget === resolve(sourceReader.dir)) {
+    throw new Error("Refusing to write derived cassette into the source cassette directory.");
+  }
   const scrubbed = Boolean(metadataPatch.scrubbedBodies || sourceReader.manifest.metadata?.scrubbedBodies);
   const runId = metadataPatch.runId ?? (scrubbed ? `viewonly-${shortHash(sourceReader.manifest.rootHash, 8)}` : `${sourceReader.manifest.runId}_shrunk`);
   if (runId === sourceReader.manifest.runId) {
     throw new Error("Derived cassette runId must differ from the original recording.");
   }
-  const writer = new CassetteWriter(targetDir, {
+  const writer = new CassetteWriter(resolvedTarget, {
     runId,
-    mode: sourceReader.manifest.mode,
+    mode: scrubbed
+      ? (ALLOWED_MODES.has(sourceReader.manifest.mode) ? sourceReader.manifest.mode : "mcp")
+      : sourceReader.manifest.mode,
     label: scrubbed ? "View-only derived export" : (metadataPatch.label ?? `Derived from ${sourceReader.manifest.runId}`),
     cwd: scrubbed ? null : sourceReader.manifest.cwd,
     command: scrubbed ? null : sourceReader.manifest.command,
@@ -288,6 +391,7 @@ export function writeDerivedCassette(targetDir, sourceReader, subsetEvents, meta
       viewOnly: metadataPatch.viewOnly ?? scrubbed,
     },
     redact: sourceReader.manifest.redact !== false,
+    redactPii: Boolean(sourceReader.manifest.redactPii),
   });
 
   const seqMap = new Map();
@@ -297,16 +401,14 @@ export function writeDerivedCassette(targetDir, sourceReader, subsetEvents, meta
   for (const ev of subsetEvents) {
     const { seq: _s, prevHash: _p, hash: _h, kind: _k, payloadRef, payload, parentSeq, causedByLlmSeq, workspaceDelta, ...rest } = ev;
     if (scrubbed) {
-      for (const k of ["snapshotRef", "payloadSize", "root", "workspace", "sourcePath", "command", "args", "cwd", "sandboxDir"]) {
-        delete rest[k];
-      }
+      const kind = ALLOWED_KINDS.has(ev.kind) ? ev.kind : "import.warning";
       const meta = {
-        ...rest,
-        ...(seqMap.has(parentSeq) ? { parentSeq: seqMap.get(parentSeq) } : {}),
-        ...(seqMap.has(causedByLlmSeq) ? { causedByLlmSeq: seqMap.get(causedByLlmSeq) } : {}),
-        ...(workspaceDelta ? { workspaceDelta: { changedCount: workspaceDelta.changedCount } } : {}),
+        ...pickAllowedScrubbedFields(ev, seqMap),
+        ...(workspaceDelta && typeof workspaceDelta === "object"
+          ? { workspaceDelta: { changedCount: Number.isInteger(workspaceDelta.changedCount) ? workspaceDelta.changedCount : 0 } }
+          : {}),
       };
-      writer.append(ev.kind, meta, { ts: "1970-01-01T00:00:00.000Z", durationMs: ev.durationMs });
+      writer.append(kind, meta, { ts: EPOCH_ISO, durationMs: ev.durationMs });
       continue;
     }
     copyReferencedBlobs(rest, sourceReader, writer, copied);

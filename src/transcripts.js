@@ -126,8 +126,19 @@ export function ingestTranscript(raw, format, writer) {
       : content == null && !isError ? "missing result" : null;
     if (incomplete) summary.incomplete++;
     const text = extractBlockText(typeof content === "object" ? redactValue(content, redaction) : content);
+    const cleanedRecord = Object.fromEntries(
+      Object.entries(record ?? {}).filter(([, v]) => v !== null && v !== undefined),
+    );
+    const mergedRecord = { ...call?.status, ...cleanedRecord };
+    const validExitCode = v => Number.isInteger(v) || (typeof v === "string" && /^-?\d+$/.test(v));
+    if (validExitCode(call?.status?.exit_code) && !validExitCode(mergedRecord.exit_code)) {
+      mergedRecord.exit_code = call.status.exit_code;
+    }
+    if (validExitCode(call?.status?.exitCode) && !validExitCode(mergedRecord.exitCode)) {
+      mergedRecord.exitCode = call.status.exitCode;
+    }
     emit("mcp.tool_call", {
-      ...info, isError, ...processStatus(info.tool, content, { ...call?.status, ...record }, text),
+      ...info, isError, ...processStatus(info.tool, content, mergedRecord, text),
       ...(incomplete ? { incomplete } : {}),
     }, {
       ...(call ? { arguments: call.args } : {}),
@@ -209,6 +220,7 @@ export function ingestTranscript(raw, format, writer) {
           emit("import.warning", { message: "Unmatched command status" });
         }
       } else if (p.type === "turn_aborted" || p.type === "error") {
+        lastPrompt = null;
         for (const call of pending.values()) call.request.data.incomplete = "interrupted";
         pending.clear();
         emit("import.warning", { message: p.type === "error" ? "Agent reported an error" : "Turn interrupted",

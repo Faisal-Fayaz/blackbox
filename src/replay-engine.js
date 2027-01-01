@@ -1,19 +1,25 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 import { alignEvents, comparisonStream } from "./alignment.js";
 import { canonicalJson, diffJson } from "./canonical.js";
 import { diffToolSurfaces, evaluateExternalPolicy, evaluatePolicy, loadPolicy } from "./interop.js";
 import { diffWorkspaceSnapshots } from "./workspace.js";
 
+const LOADED_RECIPE = Symbol("blackbox.loadedRecipe");
+
 /**
  * Normalize an intervention recipe JSON (single intervention object, array,
  * or `{ name, description, interventions: [...] }`).
  */
 export function loadRecipe(recipeOrPath) {
+  if (recipeOrPath && typeof recipeOrPath === "object" && recipeOrPath[LOADED_RECIPE]) {
+    return recipeOrPath;
+  }
   let raw;
   let baseDir = process.cwd();
-  if (typeof recipeOrPath === "string") {
+  const fromFile = typeof recipeOrPath === "string";
+  if (fromFile) {
     const full = resolve(recipeOrPath);
     raw = JSON.parse(readFileSync(full, "utf8"));
     baseDir = dirname(full);
@@ -26,14 +32,25 @@ export function loadRecipe(recipeOrPath) {
   if (!Array.isArray(interventions) || !interventions.length || interventions.some(item => !types.includes(item?.type))) {
     throw new Error("Expected a nonempty recipe with supported intervention types.");
   }
-  if (typeof recipeOrPath === "string" && interventions.some(item => Object.hasOwn(item, "policyCmd"))) {
+  if (fromFile && interventions.some(item => Object.hasOwn(item, "policyCmd"))) {
     throw new Error("Commands in recipe files are disabled. Use a trusted --policy-cmd explicitly.");
   }
+  if (fromFile) {
+    for (const item of interventions) {
+      if (item.type === "swap_policy" && item.policyPath) {
+        resolveRecipeAsset(baseDir, item.policyPath, true, "policyPath");
+      } else if (item.type === "inject_tool_drift" && item.snapshotPath) {
+        resolveRecipeAsset(baseDir, item.snapshotPath, true, "snapshotPath");
+      }
+    }
+  }
   return {
+    [LOADED_RECIPE]: true,
     name: raw.name ?? raw.type ?? (Array.isArray(raw) ? "inline-interventions" : "unnamed-recipe"),
     description: raw.description ?? null,
     interventions,
     baseDir,
+    fromFile,
   };
 }
 
@@ -62,7 +79,7 @@ export function runCounterfactualReplay(reader, recipeInput, options = {}) {
   const events = reader.readEvents();
 
   // Pre-resolve policies and external tooldrift snapshots relative to recipe file.
-  const prepared = recipe.interventions.map((item, idx) => prepareIntervention(item, idx, recipe.baseDir));
+  const prepared = recipe.interventions.map((item, idx) => prepareIntervention(item, idx, recipe.baseDir, Boolean(recipe.fromFile)));
 
   let toolCallOrdinal = 0;
   let llmCallOrdinal = 0;
@@ -97,6 +114,7 @@ export function runCounterfactualReplay(reader, recipeInput, options = {}) {
 
     for (const iv of prepared) {
       if (iv.type === "swap_policy" && isToolCall) {
+        if (hasTargetSelector(iv) && !matchesTarget(iv, ev, payload, currentToolIdx, currentLlmIdx)) continue;
         const call = {
           tool: ev.tool,
           arguments: payload?.arguments ?? {},
@@ -309,7 +327,39 @@ export function runCounterfactualReplay(reader, recipeInput, options = {}) {
   };
 }
 
-function prepareIntervention(item, index, baseDir) {
+export function resolveRecipeAsset(baseDir, rawRel, fromFile, label) {
+  if (!fromFile) return resolve(baseDir, rawRel);
+  if (typeof rawRel !== "string" || !rawRel.trim()) {
+    throw new Error(`Recipe field '${label}' must be a non-empty relative path.`);
+  }
+  const normalized = rawRel.replaceAll("\\", "/");
+  if (isAbsolute(rawRel) || /^[A-Za-z]:/.test(normalized) || normalized.startsWith("//") || normalized.split("/").includes("..")) {
+    throw new Error(`Recipe field '${label}' must stay inside the recipe directory: ${rawRel}`);
+  }
+  const baseReal = realpathSync(baseDir);
+  const full = resolve(baseReal, rawRel);
+  if (existsSync(full)) {
+    if (lstatSync(full).isSymbolicLink()) {
+      throw new Error(`Symlinks are not allowed for recipe field '${label}': ${rawRel}`);
+    }
+    const targetReal = realpathSync(full);
+    const sep = process.platform === "win32" ? "\\" : "/";
+    const a = process.platform === "win32" ? baseReal.toLowerCase() : baseReal;
+    const b = process.platform === "win32" ? targetReal.toLowerCase() : targetReal;
+    const prefix = a.endsWith(sep) ? a : a + sep;
+    if (b !== a && !b.startsWith(prefix)) {
+      throw new Error(`Recipe field '${label}' escapes the recipe directory: ${rawRel}`);
+    }
+    return targetReal;
+  }
+  return full;
+}
+
+function hasTargetSelector(iv) {
+  return iv.seq !== undefined || iv.callIndex !== undefined || Boolean(iv.tool) || iv.argContains !== undefined;
+}
+
+function prepareIntervention(item, index, baseDir, fromFile = false) {
   const out = { ...item, index };
   if (item.type === "swap_policy") {
     if ([item.policyCmd, item.policy, item.policyPath].filter(Boolean).length > 1) {
@@ -317,12 +367,12 @@ function prepareIntervention(item, index, baseDir) {
     }
     if (item.policyCmd) out.policyCmd = String(item.policyCmd);
     else if (item.policy) out.policyObj = loadPolicy(item.policy);
-    else if (item.policyPath) out.policyObj = loadPolicy(resolve(baseDir, item.policyPath));
+    else if (item.policyPath) out.policyObj = loadPolicy(resolveRecipeAsset(baseDir, item.policyPath, fromFile, "policyPath"));
     else throw new Error(`Intervention ${index} (swap_policy) requires policy, policyPath, or policyCmd.`);
   } else if (item.type === "inject_tool_drift") {
     if (item.snapshot) out.snapshotObj = item.snapshot;
     else if (item.snapshotPath) {
-      out.snapshotObj = JSON.parse(readFileSync(resolve(baseDir, item.snapshotPath), "utf8"));
+      out.snapshotObj = JSON.parse(readFileSync(resolveRecipeAsset(baseDir, item.snapshotPath, fromFile, "snapshotPath"), "utf8"));
     } else {
       throw new Error(`Intervention ${index} (inject_tool_drift) requires snapshot or snapshotPath.`);
     }
@@ -332,7 +382,7 @@ function prepareIntervention(item, index, baseDir) {
 
 function matchesTarget(iv, ev, payload, toolIdx, llmIdx) {
   if (iv.seq !== undefined && ev.seq !== iv.seq) return false;
-  if (iv.type === "replace_tool_result" || (iv.type === "stub_fault" && ev.kind === "mcp.tool_call")) {
+  if (iv.type === "swap_policy" || iv.type === "replace_tool_result" || (iv.type === "stub_fault" && ev.kind === "mcp.tool_call")) {
     if (ev.kind !== "mcp.tool_call") return false;
     if (iv.callIndex !== undefined && toolIdx !== iv.callIndex) return false;
     if (iv.tool && ev.tool !== iv.tool) return false;
@@ -340,7 +390,7 @@ function matchesTarget(iv, ev, payload, toolIdx, llmIdx) {
       const argStr = canonicalJson(payload?.arguments ?? {});
       if (!argStr.includes(String(iv.argContains))) return false;
     }
-    return iv.seq !== undefined || iv.callIndex !== undefined || Boolean(iv.tool) || iv.argContains !== undefined;
+    return hasTargetSelector(iv);
   }
   if (iv.type === "inject_tool_drift") {
     return ev.kind === "mcp.tools_list";
@@ -424,10 +474,8 @@ export function diffCassettes(readerA, readerB, options = {}) {
         diffs.push({ path: "$.model", kind: "changed", before: a.model, after: b.model });
       }
       diffs.push(...diffJson(payA, payB, "$", 20));
-      if (!positional) {
-        for (const key of ["processExitCode", "incomplete", "policyEffect", "policyRule", "fileChanges"]) {
-          diffs.push(...diffJson(a[key], b[key], "$." + key, 20));
-        }
+      for (const key of ["processExitCode", "incomplete", "policyEffect", "policyRule", "fileChanges"]) {
+        diffs.push(...diffJson(a[key], b[key], "$." + key, 20));
       }
     }
 

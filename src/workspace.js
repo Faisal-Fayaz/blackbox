@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { diffLines, sha256 } from "./canonical.js";
@@ -129,7 +130,7 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
     const fullPath = join(root, rel);
     let st;
     try {
-      st = lstatSync(fullPath);
+      st = lstatSync(fullPath, { bigint: true });
     } catch (err) {
       // A tracked deletion is expected in a git workspace.
       if (err.code !== "ENOENT") skipped.unreadable = (skipped.unreadable ?? 0) + 1;
@@ -141,16 +142,24 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
     }
     if (!st.isFile()) continue;
 
+    const fileSize = Number(st.size);
     if (isSensitiveFile(normalized)) {
       skipped.sensitive++;
-      files[normalized] = { excluded: "sensitive", size: st.size };
+      files[normalized] = { excluded: "sensitive", size: fileSize };
       count++;
       continue;
     }
 
     if (statCache) {
       const cached = statCache.get(normalized);
-      if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+      if (
+        cached &&
+        cached.dev === st.dev &&
+        cached.ino === st.ino &&
+        cached.size === st.size &&
+        cached.mtimeNs === st.mtimeNs &&
+        cached.ctimeNs === st.ctimeNs
+      ) {
         files[normalized] = cached.entry;
         if (cached.entry.reason === "large") skipped.large++;
         if (cached.entry.reason === "binary") skipped.binary++;
@@ -161,15 +170,14 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
     }
 
     let entry;
-    if (st.size > maxFileBytes) {
+    if (fileSize > maxFileBytes) {
       skipped.large++;
-      const buf = readFileSync(fullPath);
-      entry = { hash: sha256(buf), size: st.size, stored: false, reason: "large" };
+      entry = { hash: sha256FileStream(fullPath), size: fileSize, stored: false, reason: "large" };
     } else {
       const buf = readFileSync(fullPath);
       if (looksBinary(buf)) {
         skipped.binary++;
-        entry = { hash: sha256(buf), size: st.size, stored: false, reason: "binary" };
+        entry = { hash: sha256(buf), size: fileSize, stored: false, reason: "binary" };
       } else {
         let text = buf.toString("utf8");
         let redacted = false;
@@ -195,7 +203,14 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
 
     files[normalized] = entry;
     if (statCache) {
-      statCache.set(normalized, { size: st.size, mtimeMs: st.mtimeMs, entry });
+      statCache.set(normalized, {
+        dev: st.dev,
+        ino: st.ino,
+        size: st.size,
+        mtimeNs: st.mtimeNs,
+        ctimeNs: st.ctimeNs,
+        entry,
+      });
     }
     count++;
   }
@@ -226,7 +241,15 @@ export function captureWorkspaceSnapshot(workspaceDir, writer, options = {}) {
 export function findSnapshotRefForSeq(reader, seq = null, options = {}) {
   const { before = false } = options;
   const events = reader.readEvents();
-  const targetSeq = seq === null || seq === undefined ? (events.at(-1)?.seq ?? 0) : Number(seq);
+  let targetSeq;
+  if (seq === null || seq === undefined) {
+    targetSeq = events.at(-1)?.seq ?? 0;
+  } else {
+    targetSeq = Number(seq);
+    if (!Number.isSafeInteger(targetSeq) || targetSeq < 0) {
+      throw new Error(`Invalid snapshot seq: ${seq} (expected a non-negative integer).`);
+    }
+  }
 
   let chosen = null;
   for (const ev of events) {
@@ -287,12 +310,22 @@ export function restoreWorkspaceSnapshot(reader, options = {}) {
   const restored = [];
   const skipped = [];
 
+  const destReal = realpathSync(dest);
+  const normPath = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+  const insideDest = (p) => normPath(p) === normPath(destReal) || normPath(p).startsWith(normPath(destReal + sep));
+
   for (const [rel, meta] of Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) {
-    if (isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
+    if (
+      typeof rel !== "string" ||
+      !rel.length ||
+      isAbsolute(rel) ||
+      /^[A-Za-z]:/.test(rel) ||
+      rel.split(/[\\/]/).includes("..")
+    ) {
       throw new Error(`Unsafe snapshot path rejected during restore: ${rel}`);
     }
-    const targetPath = resolve(join(dest, rel));
-    if (targetPath !== dest && !targetPath.startsWith(dest + sep)) {
+    const targetPath = resolve(join(destReal, rel));
+    if (normPath(targetPath) === normPath(destReal) || !normPath(targetPath).startsWith(normPath(destReal + sep))) {
       throw new Error(`Snapshot path escapes target directory: ${rel}`);
     }
 
@@ -301,8 +334,34 @@ export function restoreWorkspaceSnapshot(reader, options = {}) {
       continue;
     }
 
+    // Refuse to traverse or overwrite any symlink segment inside dest.
+    const parts = rel.split(/[\\/]/).filter(Boolean);
+    let walk = destReal;
+    for (const part of parts) {
+      walk = join(walk, part);
+      try {
+        if (lstatSync(walk).isSymbolicLink()) {
+          throw new Error(`Refusing to restore through symlink: ${rel}`);
+        }
+      } catch (err) {
+        if (err.code !== "ENOENT") throw err;
+        break;
+      }
+    }
+
     const bytes = reader.readBlobBytes(meta.ref);
     mkdirSync(dirname(targetPath), { recursive: true });
+    const parentReal = realpathSync(dirname(targetPath));
+    if (!insideDest(parentReal)) {
+      throw new Error(`Snapshot parent directory escapes target directory: ${rel}`);
+    }
+    try {
+      if (lstatSync(targetPath).isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symlink during restore: ${rel}`);
+      }
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
     writeFileSync(targetPath, bytes);
     restored.push(rel);
   }
@@ -390,6 +449,21 @@ export function formatUnifiedDiff(change, indent = "    ") {
     else lines.push(`${indent}  ${h.text}`);
   }
   return lines.join("\n");
+}
+
+function sha256FileStream(filePath) {
+  const hash = createHash("sha256");
+  const fd = openSync(filePath, "r");
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  try {
+    let bytesRead;
+    while ((bytesRead = readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      hash.update(chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 function looksBinary(buf) {

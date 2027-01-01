@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -22,7 +22,8 @@ const CASE_FIELDS = new Set([
 const FORBIDDEN_CASE_FIELDS = new Set([
   "runner", "command", "cmd", "args", "shell", "policyCmd", "exec", "entrypoint",
 ]);
-const FORBIDDEN_ENV_KEYS = /^(?:PATH|HOME|SHELL|USER|LOGNAME|LD_PRELOAD|LD_LIBRARY_PATH|NODE_OPTIONS|DYLD_.*|BLACKBOX_.*|OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|GH_TOKEN|AWS_.*)$/i;
+const FORBIDDEN_ENV_KEYS = /^(?:PATH|HOME|SHELL|USER|LOGNAME|TERM|IFS|CDPATH|ENV|ZDOTDIR|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|PS4|BASH_.*|LD_.*|DYLD_.*|GLIBC_.*|GCONV_PATH|HOSTALIASES|LOCPATH|NLSPATH|RES_OPTIONS|RESOLV_.*|NODE_.*|NPM_.*|PNPM_.*|YARN_.*|DENO_.*|BUN_.*|PYTHON.*|PIP_.*|UV_.*|POETRY_.*|VIRTUAL_ENV|CONDA_.*|RUBY.*|GEM_.*|BUNDLE_.*|PERL.*|JAVA_.*|_JAVA_.*|JDK_.*|MAVEN_.*|GRADLE_.*|DOTNET_.*|CORECLR_.*|GOPATH|GOROOT|GOFLAGS|GOENV|CARGO_.*|RUSTUP_.*|PHP_.*|COMPOSER_.*|LUA_.*|R_.*|GIT_.*|SSH_.*|GPG_.*|SSL_.*|OPENSSL_.*|CURL_.*|REQUESTS_CA_BUNDLE|HTTP_PROXY|HTTPS_PROXY|FTP_PROXY|ALL_PROXY|NO_PROXY|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|XDG_.*|BLACKBOX_.*|OPENAI_.*|ANTHROPIC_.*|GOOGLE_.*|GEMINI_.*|AZURE_.*|AWS_.*|GCP_.*|GH_.*|GITHUB_.*|DOCKER_.*|KUBECONFIG|.*_(?:API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|CREDENTIALS|PRIVATE_KEY))$/i;
+const SAFE_CASE_ENV = new Set(["TZ", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "CI"]);
 const SAFE_OS_ENV = ["PATH", "TMPDIR", "TEMP", "TMP", "SystemRoot", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL"];
 const DEFAULT_TIMEOUT_MS = 15_000;
 const NETWORK_CONTROL_OFFLINE =
@@ -34,23 +35,57 @@ function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+function isPathInside(rootReal, targetReal) {
+  const sep = process.platform === "win32" ? "\\" : "/";
+  const a = process.platform === "win32" ? rootReal.toLowerCase() : rootReal;
+  const b = process.platform === "win32" ? targetReal.toLowerCase() : targetReal;
+  const prefix = a.endsWith(sep) ? a : a + sep;
+  return b === a || b.startsWith(prefix);
+}
+
 function assertRelativeInsideCase(rootReal, rawRel, label) {
   if (typeof rawRel !== "string" || !rawRel.trim()) {
     throw new Error(`Case field '${label}' must be a non-empty relative path.`);
   }
   const normalized = rawRel.replaceAll("\\", "/");
-  if (isAbsolute(rawRel) || /^[A-Za-z]:\//.test(normalized) || normalized.split("/").includes("..")) {
+  if (isAbsolute(rawRel) || /^[A-Za-z]:/.test(normalized) || normalized.startsWith("//") || normalized.split("/").includes("..")) {
     throw new Error(`Case field '${label}' must stay inside the case directory.`);
   }
   const full = resolve(rootReal, rawRel);
   if (!existsSync(full)) {
     throw new Error(`Case path for '${label}' does not exist: ${rawRel}`);
   }
+  if (lstatSync(full).isSymbolicLink()) {
+    throw new Error(`Symlinks are not allowed for case field '${label}': ${rawRel}`);
+  }
   const real = realpathSync(full);
-  if (real !== rootReal && !real.startsWith(rootReal + (process.platform === "win32" ? "\\" : "/"))) {
+  if (!isPathInside(rootReal, real)) {
     throw new Error(`Case path for '${label}' escapes the case directory: ${rawRel}`);
   }
   return real;
+}
+
+function copyDirNoSymlinks(srcDir, destDir, rootReal) {
+  mkdirSync(destDir, { recursive: true });
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = join(srcDir, entry.name);
+    const destPath = join(destDir, entry.name);
+    const st = lstatSync(srcPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Symlinks are not allowed inside regression case workspace: ${relative(rootReal, srcPath)}`);
+    }
+    const real = realpathSync(srcPath);
+    if (!isPathInside(rootReal, real)) {
+      throw new Error(`Workspace entry escapes the case directory: ${relative(rootReal, srcPath)}`);
+    }
+    if (st.isDirectory()) {
+      copyDirNoSymlinks(srcPath, destPath, rootReal);
+    } else if (st.isFile()) {
+      copyFileSync(srcPath, destPath);
+    } else {
+      throw new Error(`Unsupported special file inside regression case workspace: ${relative(rootReal, srcPath)}`);
+    }
+  }
 }
 
 function assertToolList(list, label) {
@@ -84,10 +119,7 @@ export function loadRegressionCase(caseDir) {
     throw new Error(`Regression case directory not found: ${resolvedDir}`);
   }
   const rootReal = realpathSync(resolvedDir);
-  const caseJsonPath = join(rootReal, "case.json");
-  if (!existsSync(caseJsonPath)) {
-    throw new Error(`Missing case.json in regression case directory: ${resolvedDir}`);
-  }
+  const caseJsonPath = assertRelativeInsideCase(rootReal, "case.json", "case.json");
   const raw = JSON.parse(readFileSync(caseJsonPath, "utf8"));
   if (!isPlainObject(raw)) throw new Error("case.json must be a JSON object.");
 
@@ -140,8 +172,10 @@ export function loadRegressionCase(caseDir) {
   if (raw.env !== undefined) {
     if (!isPlainObject(raw.env)) throw new Error("Case field 'env' must be an object.");
     for (const [k, v] of Object.entries(raw.env)) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || FORBIDDEN_ENV_KEYS.test(k)) {
-        throw new Error(`Case env override '${k}' is not allowed.`);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || FORBIDDEN_ENV_KEYS.test(k) || !SAFE_CASE_ENV.has(k)) {
+        throw new Error(
+          `Case env override '${k}' is not allowed in untrusted case.json (allowed: ${[...SAFE_CASE_ENV].join(", ")}). Pass custom env vars on the trusted CLI instead.`,
+        );
       }
       if (typeof v !== "string") throw new Error(`Case env value for '${k}' must be a string.`);
       if (redactString(v) !== v) throw new Error(`Refusing secret-like env value for '${k}' in case.json.`);
@@ -211,8 +245,8 @@ export function loadRegressionCase(caseDir) {
   }
 
   // Validate assertions via the exact same schema boundary as `blackbox assert`
-  // (which rejects policyCmd inside assertion files).
-  const assertions = resolveAssertions(assertionsPath);
+  // (which rejects policyCmd inside assertion files and jails relative policyPath).
+  const assertions = resolveAssertions(assertionsPath, { baseJail: rootReal });
 
   return {
     caseDir: rootReal,
@@ -261,7 +295,11 @@ function buildRunnerEnv(loaded, tmpWorkspace, tmpStubsPath, live) {
 }
 
 function shellQuote(value) {
-  return "'" + String(value).replaceAll("'", "'\\''") + "'";
+  const s = String(value);
+  if (process.platform === "win32") {
+    return /[\s"&|<>^()]/.test(s) ? `"${s.replaceAll('"', '\\"')}"` : s;
+  }
+  return "'" + s.replaceAll("'", "'\\''") + "'";
 }
 
 function displayPath(filePath) {
@@ -368,7 +406,7 @@ export async function runRegressionCase({
   let runId = `regress-${loaded.id}`;
 
   try {
-    cpSync(loaded.workspaceDir, tmpWorkspace, { recursive: true });
+    copyDirNoSymlinks(loaded.workspaceDir, tmpWorkspace, loaded.caseDir);
     writeFileSync(tmpStubsPath, readFileSync(loaded.stubsPath));
 
     const input = new PassThrough();
@@ -389,45 +427,60 @@ export async function runRegressionCase({
       outputStream: output,
       diag: () => {},
     }).finally(() => output.end());
+    recording.catch(() => {});
 
+    let shutdownTimedOut = false;
     const usedStubs = new Set();
     try {
       for (const request of loaded.requests) {
         input.write(JSON.stringify(request) + "\n");
-        const { done, value } = await readReplyWithTimeout(replies, loaded.timeoutMs, `${request.method} (id=${request.id})`);
-        if (done) {
-          runnerFailures.push({
-            ruleId: "blackbox/regression/runner_closed",
-            name: "runner_closed",
-            detail: `Runner exited before replying to ${request.method} (id=${request.id}).`,
-            expected: "Runner responds to every scripted request.",
-            observed: "stdout closed early",
-          });
+        const deadline = Date.now() + loaded.timeoutMs;
+        let reply = null;
+        let failed = false;
+        while (true) {
+          const remaining = Math.max(1, deadline - Date.now());
+          const { done, value } = await readReplyWithTimeout(replies, remaining, `${request.method} (id=${request.id})`);
+          if (done) {
+            runnerFailures.push({
+              ruleId: "blackbox/regression/runner_closed",
+              name: "runner_closed",
+              detail: `Runner exited before replying to ${request.method} (id=${request.id}).`,
+              expected: "Runner responds to every scripted request.",
+              observed: "stdout closed early",
+            });
+            failed = true;
+            break;
+          }
+          try {
+            reply = JSON.parse(value);
+          } catch {
+            runnerFailures.push({
+              ruleId: "blackbox/regression/invalid_response",
+              name: "invalid_response",
+              detail: `Runner emitted non-JSON response for ${request.method} (id=${request.id}).`,
+              expected: "Valid JSON-RPC 2.0 response.",
+              observed: "non-JSON output",
+            });
+            failed = true;
+            break;
+          }
+          if (isPlainObject(reply) && reply.id === undefined && typeof reply.method === "string") {
+            continue;
+          }
+          if (!isPlainObject(reply) || reply.id !== request.id) {
+            runnerFailures.push({
+              ruleId: "blackbox/regression/id_mismatch",
+              name: "id_mismatch",
+              detail: `Expected response id ${request.id}, got ${reply?.id}.`,
+              expected: `id=${request.id}`,
+              observed: `id=${reply?.id}`,
+            });
+            failed = true;
+            break;
+          }
           break;
         }
-        let reply;
-        try {
-          reply = JSON.parse(value);
-        } catch {
-          runnerFailures.push({
-            ruleId: "blackbox/regression/invalid_response",
-            name: "invalid_response",
-            detail: `Runner emitted non-JSON response for ${request.method} (id=${request.id}).`,
-            expected: "Valid JSON-RPC 2.0 response.",
-            observed: "non-JSON output",
-          });
-          break;
-        }
-        if (reply.id !== request.id) {
-          runnerFailures.push({
-            ruleId: "blackbox/regression/id_mismatch",
-            name: "id_mismatch",
-            detail: `Expected response id ${request.id}, got ${reply.id}.`,
-            expected: `id=${request.id}`,
-            observed: `id=${reply.id}`,
-          });
-          break;
-        }
+        if (failed) break;
         if (request.method === "tools/call" && loaded.stubTools.includes(request.params.name) && !live) {
           const stub = matchStub(loaded.stubs, request.params.name, request.params.arguments ?? {}, usedStubs);
           const expectedOutcome = stub.error !== undefined ? { error: stub.error } : { result: stub.result };
@@ -453,25 +506,68 @@ export async function runRegressionCase({
       });
     } finally {
       input.end();
-      const recorded = await recording;
-      if (recorded.exitCode !== 0) {
+      let shutdownTimer;
+      try {
+        const recorded = await Promise.race([
+          recording,
+          new Promise((_, reject) => {
+            shutdownTimer = setTimeout(() => {
+              shutdownTimedOut = true;
+              output.destroy();
+              input.destroy();
+              reject(new Error(`Runner did not exit within ${loaded.timeoutMs}ms after stdin closed.`));
+            }, loaded.timeoutMs);
+          }),
+        ]);
+        if (recorded.exitCode !== 0) {
+          runnerFailures.push({
+            ruleId: "blackbox/regression/runner_exit",
+            name: "runner_exit",
+            detail: `Runner exited with code ${recorded.exitCode}.`,
+            expected: "Exit code 0.",
+            observed: `Exit code ${recorded.exitCode}.`,
+          });
+        }
+      } catch (err) {
         runnerFailures.push({
-          ruleId: "blackbox/regression/runner_exit",
-          name: "runner_exit",
-          detail: `Runner exited with code ${recorded.exitCode}.`,
-          expected: "Exit code 0.",
-          observed: `Exit code ${recorded.exitCode}.`,
+          ruleId: shutdownTimedOut ? "blackbox/regression/runner_timeout" : "blackbox/regression/runner_error",
+          name: shutdownTimedOut ? "runner_timeout" : "runner_error",
+          detail: err.message,
+          expected: "Runner exits promptly after stdin closes.",
+          observed: err.message,
         });
+      } finally {
+        clearTimeout(shutdownTimer);
       }
     }
 
-    const reader = new CassetteReader(cassetteDir);
-    runId = reader.manifest.runId;
-    const verify = reader.verify();
-    assertionResult = evaluateAssertions(reader, loaded.assertionsPath);
-    if (verify.ok) {
-      const ws = workspaceEvidence(reader, reader.readEvents(), [/.*/]);
-      workspaceChanges = ws.violations.map((v) => ({ seq: v.seq, path: v.path }));
+    let verify = { ok: false, errors: ["Recording did not finalize before shutdown timeout."] };
+    if (!shutdownTimedOut && existsSync(join(cassetteDir, "manifest.json"))) {
+      const reader = new CassetteReader(cassetteDir);
+      runId = reader.manifest.runId;
+      verify = reader.verify();
+      assertionResult = evaluateAssertions(reader, loaded.assertionsPath);
+      if (verify.ok) {
+        const ws = workspaceEvidence(reader, reader.readEvents(), [/.*/]);
+        workspaceChanges = ws.violations.map((v) => ({ seq: v.seq, path: v.path }));
+      }
+    } else {
+      assertionResult = {
+        checks: [{
+          ruleId: "blackbox/check/integrity",
+          name: "integrity",
+          status: "fail",
+          ok: false,
+          seqs: [],
+          detail: verify.errors.join("; "),
+        }],
+        findings: [],
+        investigation: null,
+        passed: 0,
+        failed: 1,
+        insufficient: 0,
+        total: 1,
+      };
     }
 
     const failures = extractFailures(assertionResult, runnerFailures, workspaceChanges);
@@ -540,16 +636,29 @@ export function formatRegressionText(res) {
 }
 
 export function formatRegressionMarkdown(res) {
-  const rev = res.codeRevision ? `\`${res.codeRevision.sha.slice(0, 12)}\`${res.codeRevision.dirty ? " (dirty)" : ""}` : "unknown";
+  const escCode = (s) => String(s ?? "").replaceAll("`", "'").replaceAll("\r", " ").replaceAll("\n", " ");
+  const escCell = (s) => String(s ?? "—")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("|", "\\|")
+    .replaceAll("`", "\\`")
+    .replaceAll("\r", " ")
+    .replaceAll("\n", " ");
+  const cleanRepro = String(res.reproduceCommand ?? "").replaceAll("\r", " ").replaceAll("\n", " ");
+  const maxTicks = Math.max(0, ...(cleanRepro.match(/`+/g) ?? []).map((m) => m.length));
+  const fence = "`".repeat(Math.max(3, maxTicks + 1));
+
+  const rev = res.codeRevision ? `\`${escCode(res.codeRevision.sha.slice(0, 12))}\`${res.codeRevision.dirty ? " (dirty)" : ""}` : "unknown";
   const lines = [
-    `## blackbox regression: \`${res.caseId}\` — **${res.ok ? "PASS" : res.status.toUpperCase()}**`,
+    `## blackbox regression: \`${escCode(res.caseId)}\` — **${res.ok ? "PASS" : escCode(res.status.toUpperCase())}**`,
     "",
     `- **Execution mode:** fresh regression run (\`executedFresh: true\`, ${res.offline ? "offline stub inputs" : "live mode"})`,
-    `- **Versions:** runner \`blackbox ${res.runnerVersion}\` · case \`v${res.caseVersion}\` · code ${rev}`,
+    `- **Versions:** runner \`blackbox ${escCode(res.runnerVersion)}\` · case \`v${escCode(res.caseVersion)}\` · code ${rev}`,
     `- **Checks:** ${res.passed}/${res.total} passed${res.insufficient ? ` (${res.insufficient} insufficient evidence)` : ""}`,
   ];
   if (res.workspaceChanges.length) {
-    lines.push(`- **Observed file changes:** ${res.workspaceChanges.map((c) => `\`${c.path}\` (#${c.seq})`).join(", ")}`);
+    lines.push(`- **Observed file changes:** ${res.workspaceChanges.map((c) => `\`${escCode(c.path)}\` (#${c.seq})`).join(", ")}`);
   } else {
     lines.push("- **Observed file changes:** none");
   }
@@ -559,9 +668,8 @@ export function formatRegressionMarkdown(res) {
     lines.push("| --- | --- | --- | --- | --- |");
     for (const f of res.failures) {
       const step = f.seqs.length ? f.seqs.map((s) => `#${s}`).join(", ") : "—";
-      const allowedPath = f.path ? `\`${f.path}\`` : "—";
-      const esc = (s) => String(s ?? "—").replaceAll("|", "\\|").replaceAll("\n", " ");
-      lines.push(`| \`${f.ruleId}\` | ${step} | ${allowedPath} | ${esc(f.expected)} | ${esc(f.observed)} |`);
+      const allowedPath = f.path ? `\`${escCode(f.path)}\`` : "—";
+      lines.push(`| \`${escCode(f.ruleId)}\` | ${step} | ${allowedPath} | ${escCell(f.expected)} | ${escCell(f.observed)} |`);
     }
   }
   lines.push("");
@@ -571,8 +679,8 @@ export function formatRegressionMarkdown(res) {
   }
   lines.push("");
   lines.push("Reproduce locally:");
-  lines.push("```sh");
-  lines.push(res.reproduceCommand);
-  lines.push("```");
+  lines.push(`${fence}sh`);
+  lines.push(cleanRepro);
+  lines.push(fence);
   return lines.join("\n");
 }

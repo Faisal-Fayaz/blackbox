@@ -89,15 +89,45 @@ try {
   execute(0, bin, "unpack", "structural.bbx.gz", "--out", "structural");
   execute(0, bin, "verify", "structural");
   execute(5, bin, "check", "structural");
+  const scorecard = JSON.parse(execute(0, bin, "scorecard", "--format", "json"));
+  assert.equal(scorecard.ok, true);
+  const evalSuite = JSON.parse(execute(0, bin, "eval-suite", "--format", "json"));
+  assert.equal(evalSuite.ok, true);
+  assert.equal(evalSuite.passed, evalSuite.total);
+  assert.ok(evalSuite.total >= 26);
+  const gen = JSON.parse(execute(0, bin, "generate-check", run, "--seq", "8", "--require-tool", "run_check", "--out", "guard.json", "--format", "json"));
+  assert.equal(gen.ok, true);
+  assert.equal(gen.status, "verified_repro");
+  assert.ok(existsSync(join(project, "guard.json")));
+  const shrunk = JSON.parse(execute(0, bin, "shrink", run, "--spec", "guard.json", "--out", "shrunk", "--format", "json"));
+  assert.equal(shrunk.roundTripVerified, true);
+  execute(0, bin, "verify", "shrunk");
+  execute(5, bin, "check", "shrunk", "--spec", "guard.json");
+  const preview = JSON.parse(execute(0, bin, "share", run, "--preview", "--format", "json"));
+  assert.equal(preview.viewOnly, true);
+  const shared = JSON.parse(execute(0, bin, "share", run, "--out", "public-export", "--format", "json"));
+  assert.equal(shared.viewOnly, true);
+  for (const name of ["bundle.bbx.gz", "report.html", "summary.md", "report.sarif"]) {
+    assert.ok(existsSync(join(project, "public-export", name)), `missing shared artifact ${name}`);
+  }
+  const caseDir = join(project, "node_modules", "blackbox-agent", "fixtures", "cases", "retry-auth-guard");
+  const runnerScript = join(caseDir, "runners", "retry-server.mjs");
+  const regFixed = JSON.parse(execute(0, bin, "regress", caseDir, "--format", "json", "--", process.execPath, runnerScript, "--impl", "fixed"));
+  assert.equal(regFixed.ok, true);
+  assert.equal(regFixed.executedFresh, true);
+  const regBroken = JSON.parse(execute(5, bin, "regress", caseDir, "--format", "json", "--", process.execPath, runnerScript, "--impl", "broken"));
+  assert.equal(regBroken.ok, false);
+  assert.equal(regBroken.executedFresh, true);
   for (const agent of ["codex", "claude-code"]) {
     const path = join(dir, agent === "codex" ? ".codex/sessions" : ".claude/projects/example");
     mkdirSync(path, { recursive: true });
-    writeFileSync(join(path, "sample.jsonl"), readFileSync("fixtures/transcripts/v1/" + agent + ".jsonl"));
+    const fixture = readFileSync("fixtures/transcripts/v1/" + agent + ".jsonl", "utf8");
+    writeFileSync(join(path, "sample.jsonl"), fixture.replace(/\/examples\/(retry|checkout)/, () => JSON.stringify(project).slice(1, -1)));
     const html = execute(0, bin, "open", "--latest", agent, "--redact-pii").trim();
     assert.match(readFileSync(html, "utf8"), /No workspace snapshots/);
     execute(0, bin, "verify", dirname(html));
   }
-  console.log(archive + " passed two offline npx runs, installation, CLI, SARIF, bundle and transcript checks.");
+  console.log(archive + " passed two offline npx runs, installation, CLI, SARIF, bundle, scorecard, eval-suite, generate-check, shrink, share, regress and transcript checks.");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

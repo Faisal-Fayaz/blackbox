@@ -4,12 +4,24 @@ export function escapeExactPath(filePath) {
   return "^" + String(filePath).replace(/[.*+?^$()|[\]\\]/g, "\\$&") + "$";
 }
 
+function hasScrubbedSentinel(value, seen = new Set()) {
+  if (!value || typeof value !== "object") return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => hasScrubbedSentinel(item, seen));
+  }
+  if (value._scrubbed === true) return true;
+  return Object.values(value).some((v) => hasScrubbedSentinel(v, seen));
+}
+
 // An incomplete request is still evidence that a tool was invoked. Count it
 // once, even when the recording also has a response for other requests.
 export function toolEvidence(reader, events) {
   const completed = new Set(events.filter(e => e.kind === "mcp.tool_call").map(e => e.parentSeq));
   const calls = [];
   const gaps = [];
+  let sawScrubbedPayload = false;
   if (!reader.manifest.finishedAt) gaps.push({ reason: "recording still open" });
   if (["codex-import", "claude-code-import"].includes(reader.manifest.mode) &&
       !events.some(e => e.kind === "session.end" && e.tracksIncompleteCalls)) {
@@ -24,10 +36,17 @@ export function toolEvidence(reader, events) {
       calls.push(ev);
       if (ev.incomplete) {
         gaps.push({ seq: ev.seq, reason: ev.incomplete });
-      } else if (!ev.isError) {
+      } else {
         const payload = reader.resolvePayload(ev);
-        if (payload?.result == null && payload?.error == null) gaps.push({ seq: ev.seq, reason: "missing tool outcome" });
+        if (hasScrubbedSentinel(payload)) {
+          sawScrubbedPayload = true;
+        } else if (!ev.isError && payload?.result == null && payload?.error == null) {
+          gaps.push({ seq: ev.seq, reason: "missing tool outcome" });
+        }
       }
+    } else if (ev.kind === "mcp.tools_list") {
+      const payload = reader.resolvePayload(ev);
+      if (hasScrubbedSentinel(payload)) sawScrubbedPayload = true;
     } else if (ev.kind === "session.end" && ev.importSummary?.unsupported) {
       gaps.push({ seq: ev.seq, reason: "unsupported transcript records" });
     } else if (ev.kind === "session.end" && ev.skipped > 0) {
@@ -39,7 +58,8 @@ export function toolEvidence(reader, events) {
   // Parallel calls can finish in a different order than they were requested.
   calls.sort((a, b) => (a.parentSeq ?? a.seq) - (b.parentSeq ?? b.seq));
   if (!calls.length) gaps.push({ reason: "no recorded tool calls" });
-  const payloadGaps = reader.manifest.metadata?.scrubbedBodies
+  const scrubbed = Boolean(reader.manifest.metadata?.scrubbedBodies || sawScrubbedPayload);
+  const payloadGaps = scrubbed
     ? [...gaps, { reason: "scrubbed payloads" }] : gaps;
   return { calls, gaps, payloadGaps };
 }
@@ -74,6 +94,9 @@ export function workspaceEvidence(reader, events, patterns) {
     hasSnapshots = true;
     if (snap.skipped?.truncated || snap.skipped?.unreadable || snap.source === "none") {
       gaps.push({ seq, reason: "incomplete workspace snapshot" });
+    }
+    if (snap.skipped?.symlinks > 0) {
+      gaps.push({ seq, reason: "workspace snapshot skipped symlink(s)" });
     }
     if (Object.entries(snap.files).some(([path, entry]) => matches(path) && (entry.excluded || !entry.hash))) {
       gaps.push({ seq, reason: "guarded file contents excluded from capture" });

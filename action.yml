@@ -169,13 +169,25 @@ runs:
           trap 'rm -f "$report"' EXIT
           node "$bin" "${args[@]}" > "$report" || rc=$?
           if [[ -s "$report" ]]; then
+            mkdir -p "$(dirname -- "$BBX_SARIF")"
             cp -- "$report" "$BBX_SARIF"
             printf 'sarif-file=%s\n' "$BBX_SARIF" >> "$GITHUB_OUTPUT"
+          fi
+        elif [[ "$BBX_MODE" == md && -n "$BBX_MD" ]]; then
+          md_report=$(mktemp)
+          trap 'rm -f "$md_report"' EXIT
+          node "$bin" "${args[@]}" > "$md_report" || rc=$?
+          cat "$md_report"
+          if [[ "$rc" != 1 && "$rc" != 2 ]]; then
+            mkdir -p "$(dirname -- "$BBX_MD")"
+            cp -- "$md_report" "$BBX_MD"
+            printf 'md-file=%s\n' "$BBX_MD" >> "$GITHUB_OUTPUT"
           fi
         else
           node "$bin" "${args[@]}" || rc=$?
         fi
-        if [[ -n "$BBX_MD" && "$rc" != 1 && "$rc" != 2 ]]; then
+        if [[ -n "$BBX_MD" && "$BBX_MODE" != md && "$rc" != 1 && "$rc" != 2 ]]; then
+          mkdir -p "$(dirname -- "$BBX_MD")"
           node "$bin" show "--cassette=$BBX_CASSETTE" --md > "$BBX_MD"
           printf 'md-file=%s\n' "$BBX_MD" >> "$GITHUB_OUTPUT"
         fi

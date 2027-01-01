@@ -1,11 +1,10 @@
 import http from "node:http";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 import { canonicalJson, diffJson } from "./canonical.js";
 import { toolEvidence } from "./evidence.js";
-import { loadRecipe } from "./replay-engine.js";
+import { loadRecipe, resolveRecipeAsset } from "./replay-engine.js";
 
 /**
  * Offline deterministic stdio MCP replay server.
@@ -26,6 +25,10 @@ export async function runReplayMcpServer(reader, options = {}) {
     outputStream = process.stdout,
     allowTampered = false,
   } = options;
+
+  if (!["strict", "fuzzy"].includes(mode)) {
+    throw new Error(`Invalid MCP replay mode '${mode}' (expected strict or fuzzy).`);
+  }
 
   const verify = reader.verify();
   if (!verify.ok && !allowTampered) {
@@ -73,7 +76,7 @@ export async function runReplayMcpServer(reader, options = {}) {
       if (iv.type === "inject_tool_drift") {
         const snap = iv.snapshot
           ? iv.snapshot
-          : JSON.parse(readFileSync(resolve(recipe.baseDir, iv.snapshotPath), "utf8"));
+          : JSON.parse(readFileSync(resolveRecipeAsset(recipe.baseDir, iv.snapshotPath, Boolean(recipe.fromFile), "snapshotPath"), "utf8"));
         toolsPayload = { tools: snap.tools ?? [] };
       } else if (iv.type === "replace_tool_result") {
         for (const call of calls) {
@@ -240,6 +243,10 @@ export async function startReplayLlmServer(reader, options = {}) {
     mode = "fifo", // "fifo" | "strict"
     allowTampered = false,
   } = options;
+
+  if (!["fifo", "strict"].includes(mode)) {
+    throw new Error(`Invalid LLM replay mode '${mode}' (expected fifo or strict).`);
+  }
 
   const verify = reader.verify();
   if (!verify.ok && !allowTampered) {

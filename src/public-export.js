@@ -1,31 +1,32 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { evaluateAssertions } from "./assert-shrink.js";
 import { BUNDLE_FORMAT } from "./bundle.js";
 import { canonicalJson, sha256, sha256Json, shortHash } from "./canonical.js";
+import { redactString } from "./redact.js";
 import { formatIncidentMarkdown, renderHtmlReport } from "./report.js";
 import { formatSarif } from "./taint.js";
 
-const ALLOWED_MODES = new Set([
+export const ALLOWED_MODES = new Set([
   "mcp", "mcp-http", "llm", "combined", "hook", "fork", "replay", "codex-import", "claude-code-import", "atif-import", "toolwall-import",
 ]);
-const ALLOWED_KINDS = new Set([
+export const ALLOWED_KINDS = new Set([
   "session.start", "session.end", "user.message", "llm.call",
   "mcp.initialize.request", "mcp.initialize.response", "mcp.tools_list",
   "mcp.tool_call.request", "mcp.tool_call", "mcp.notification",
   "mcp.parse_error", "mcp.http_error", "mcp.process_error",
   "process.error", "workspace.snapshot", "hook.event", "import.warning",
 ]);
-const ALLOWED_EXIT_SOURCES = new Set(["structured", "inferred"]);
-const ALLOWED_INCOMPLETE = new Set(["missing result", "missing request", "interrupted"]);
-const ALLOWED_POLICY_EFFECTS = new Set(["allow", "ask", "deny"]);
-const ALLOWED_PHASES = new Set(["start", "end", "step"]);
-const ALLOWED_WS_STATUS = new Set(["added", "modified", "deleted", "renamed"]);
-const BOOLEAN_ANNOTATIONS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];
+export const ALLOWED_EXIT_SOURCES = new Set(["structured", "inferred"]);
+export const ALLOWED_INCOMPLETE = new Set(["missing result", "missing request", "interrupted"]);
+export const ALLOWED_POLICY_EFFECTS = new Set(["allow", "ask", "deny"]);
+export const ALLOWED_PHASES = new Set(["start", "end", "step"]);
+export const ALLOWED_WS_STATUS = new Set(["added", "modified", "deleted", "renamed"]);
+export const BOOLEAN_ANNOTATIONS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];
 const URL_RE = /\b(?:https?|file):\/\/[^\s"'<>)]+/gi;
-const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
+export const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 
 function scanStrings(value, visitor, seen = new Set()) {
   if (value == null) return;
@@ -206,7 +207,7 @@ export function formatExportPreviewText(preview) {
   return lines.join("\n");
 }
 
-function sanitizeAnnotations(raw) {
+export function sanitizeAnnotations(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out = {};
   for (const key of BOOLEAN_ANNOTATIONS) {
@@ -241,6 +242,9 @@ function sanitizePayload(kind, payload, mapTool) {
         keys: Object.keys(side).length,
         bytes: Buffer.byteLength(canonicalJson(side), "utf8"),
       };
+    }
+    if (typeof side === "boolean" || typeof side === "number") {
+      return { _scrubbed: true, type: typeof side };
     }
     return {
       _scrubbed: true,
@@ -281,14 +285,22 @@ export function buildPublicProjection(reader, options = {}) {
   const ruleMap = new Map();
   const legend = { tools: {}, paths: {}, rules: {} };
 
-  const makeMapper = (map, legendBucket, prefix, allowSet) => (value) => {
-    if (allowSet.has(value)) return value;
-    if (!map.has(value)) {
-      const placeholder = `${prefix}_${map.size + 1}`;
-      map.set(value, placeholder);
-      legendBucket[placeholder] = value;
-    }
-    return map.get(value);
+  const makeMapper = (map, legendBucket, prefix, allowSet) => {
+    const used = new Set(allowSet);
+    let counter = 1;
+    return (value) => {
+      if (allowSet.has(value)) return value;
+      if (!map.has(value)) {
+        let placeholder;
+        do {
+          placeholder = `${prefix}_${counter++}`;
+        } while (used.has(placeholder));
+        used.add(placeholder);
+        map.set(value, placeholder);
+        legendBucket[placeholder] = value;
+      }
+      return map.get(value);
+    };
   };
   const mapTool = makeMapper(toolMap, legend.tools, "tool", approvals.allowTools);
   const mapPath = makeMapper(pathMap, legend.paths, "file", approvals.allowPaths);
@@ -372,7 +384,9 @@ export function buildPublicProjection(reader, options = {}) {
     finishedAt: EPOCH_ISO,
     cwd: null,
     command: null,
-    label: approvals.allowLabel ? (reader.manifest.label ?? null) : null,
+    label: approvals.allowLabel && typeof reader.manifest.label === "string"
+      ? redactString(reader.manifest.label, undefined, { pii: false })
+      : null,
     source: null,
     eventCount: publicEvents.length,
     blobs: Object.keys(blobs).length,
@@ -436,7 +450,7 @@ export function packPublicBundle(reader, outPath, options = {}) {
   const gz = gzipSync(raw, { level: 9 });
   const target = resolve(outPath);
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, gz);
+  writeFileSync(target, gz, { mode: 0o600 });
   return {
     outPath: target,
     bytes: gz.length,
@@ -475,6 +489,14 @@ export function writePublicExportDir(reader, outDir, options = {}) {
     throw new Error(`Refusing to write public export into non-empty directory ${dest} (pass --force to overwrite).`);
   }
   mkdirSync(dest, { recursive: true });
+  if (options.force) {
+    for (const name of ["bundle.bbx.gz", "report.html", "summary.md", "report.sarif", "signature.json"]) {
+      const p = join(dest, name);
+      if (existsSync(p) || (() => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } })()) {
+        unlinkSync(p);
+      }
+    }
+  }
   const outputs = renderPublicOutputs(reader, options);
   const bundle = packPublicBundle(reader, join(dest, "bundle.bbx.gz"), { projection: outputs.projection });
   const htmlPath = join(dest, "report.html");

@@ -148,6 +148,7 @@ export async function startMcpHttpRecorder(options) {
           const isSse = contentType.includes("text/event-stream");
           const safeReqHeaders = redactHeaders(req.headers, {
             enabled: writer.redact,
+            pii: writer.redactPii,
             stats: writer.redactionStats,
           });
           const sessionId = proxyRes.headers["mcp-session-id"] ?? req.headers["mcp-session-id"] ?? null;

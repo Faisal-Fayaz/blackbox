@@ -19,10 +19,10 @@ const REGRESSION_CASE = join(REPO_ROOT, "fixtures", "cases", "retry-auth-guard")
 const REGRESSION_RUNNER = join(REGRESSION_CASE, "runners", "retry-server.mjs");
 
 const EXCLUSIONS = [
-  "No independently authored external cases are included yet; all 24 cases below are synthetic maintainer-authored cases.",
+  "No independently authored external cases are included yet; all 26 cases below are synthetic maintainer-authored cases.",
   "Fixture scores measure regression behavior on included cases and do NOT establish general detection accuracy.",
   "Offline regression strips ambient credentials and validates stub responses, but is not an OS-level network sandbox.",
-  "macOS, Windows, Node 22, hosted GitHub CI, and external pilot tests are tracked separately from this local suite.",
+  "External pilot tests and independent user benchmarks are tracked separately from this local suite.",
 ];
 
 function writeJsonl(dir, name, rows) {
@@ -54,7 +54,7 @@ function statusOf(res, name) {
 }
 
 /**
- * Expanded 24-case evaluation suite kept strictly separate from the frozen
+ * Expanded 26-case evaluation suite kept strictly separate from the frozen
  * 42-case benchmark scorecard (`src/scorecard.js`).
  */
 export async function runEvalSuite() {

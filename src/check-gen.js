@@ -17,7 +17,7 @@ function assertSafeValue(value, label) {
   if (CONTROL_RE.test(value)) {
     throw new Error(`Invalid ${label}: control characters are not allowed.`);
   }
-  if (redactString(value) !== value) {
+  if (redactString(value, undefined, { pii: true }) !== value) {
     throw new Error(`Refusing to embed a secret-like value in ${label}.`);
   }
   return value.trim();
@@ -25,7 +25,7 @@ function assertSafeValue(value, label) {
 
 function assertPortablePath(value, label) {
   const clean = assertSafeValue(value, label).replaceAll("\\", "/");
-  if (isAbsolute(clean) || /^[A-Za-z]:\//.test(clean) || clean.split("/").includes("..")) {
+  if (isAbsolute(clean) || /^[A-Za-z]:/.test(clean) || clean.startsWith("//") || clean.split("/").includes("..")) {
     throw new Error(`Invalid ${label}: use a repository-relative path without '..'.`);
   }
   return clean;
@@ -38,8 +38,12 @@ function normalizeList(input, label, validator) {
 }
 
 function chooseTarget(events, model, options) {
-  let seq = options.seq !== undefined ? Number(options.seq) : model.focusSeq;
-  if (options.seq !== undefined && (!Number.isSafeInteger(seq) || seq < 0)) {
+  const hasSeq = options.seq !== undefined;
+  if (hasSeq && (typeof options.seq === "string" && !options.seq.trim())) {
+    throw new Error("Invalid --seq value: expected a non-negative integer.");
+  }
+  let seq = hasSeq ? Number(options.seq) : model.focusSeq;
+  if (hasSeq && (!Number.isSafeInteger(seq) || seq < 0)) {
     throw new Error("Invalid --seq value: expected a non-negative integer.");
   }
   const event = seq != null ? events.find((e) => e.seq === seq) : null;
@@ -130,7 +134,10 @@ export function generateCheckSpec(reader, options = {}) {
   } else if (target.rule === "taint") {
     guardName = "taint";
     spec.noTaint = true;
-    const severity = options.minSeverity ?? target.taintObs?.severity ?? "medium";
+    const obsSeverity = ["medium", "high", "critical"].includes(target.taintObs?.severity)
+      ? target.taintObs.severity
+      : "medium";
+    const severity = options.minSeverity ?? obsSeverity;
     if (!["medium", "high", "critical"].includes(severity)) {
       throw new Error(`Invalid --min-severity '${severity}' (expected medium, high, or critical).`);
     }
