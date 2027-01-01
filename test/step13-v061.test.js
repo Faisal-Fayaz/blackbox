@@ -166,8 +166,8 @@ test("action.yml composite script handles verify+pubkey, check+sarif-out+md-out,
     assert.equal(cOk.status, 0, cOk.stderr);
     assert.equal(JSON.parse(readFileSync(cleanSarif, "utf8")).version, "2.1.0");
     assert.match(readFileSync(cleanMd, "utf8"), /incident summary/);
-    assert.match(cOk.output, new RegExp(`sarif-file=${cleanSarif}`));
-    assert.match(cOk.output, new RegExp(`md-file=${cleanMd}`));
+    assert.ok(cOk.output.split(/\r?\n/).includes(`sarif-file=${cleanSarif}`), cOk.output);
+    assert.ok(cOk.output.split(/\r?\n/).includes(`md-file=${cleanMd}`), cOk.output);
 
     // check + sarif-out on tainted run must fail with exit 5 AND still write SARIF results
     const taintSarif = join(dir, "taint.sarif");
